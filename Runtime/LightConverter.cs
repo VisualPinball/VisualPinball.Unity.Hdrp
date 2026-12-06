@@ -20,6 +20,7 @@
 using System.Runtime.CompilerServices;
 using Unity.Mathematics;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.HighDefinition;
 using VisualPinball.Engine.VPT.Light;
 using VisualPinball.Unity;
@@ -178,6 +179,22 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			hdLight.affectsVolumetric = false;
 			hdLight.volumetricDimmer = 0f;
 			hdLight.EnableShadows(false);
+		}
+
+		public Light AddLight(GameObject go)
+		{
+			// HDRP's light data requires a light and adds it; the type and the rest come from the caller.
+			go.AddHDLight(LightType.Point);
+			return go.GetComponent<Light>();
+		}
+
+		public void RemoveLight(Light light)
+		{
+			// The additional data requires the light: it goes first.
+			if (light.TryGetComponent<HDAdditionalLightData>(out var hdLight)) {
+				CoreUtils.Destroy(hdLight);
+			}
+			CoreUtils.Destroy(light);
 		}
 
 		public void SetRange(Light light, float range)

@@ -43,7 +43,17 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		/// Whether a volume is the one that scales the sky. It holds nothing but that override and is switched
 		/// off whenever the sky is left as it is, so nobody else's settings belong in it.
 		/// </summary>
-		internal static bool Owns(Volume volume) => _instance != null && volume != null && _instance._volume == volume;
+		internal static bool Owns(Volume volume) => _instance != null && volume != null && _instance._volume == volume
+			|| HdrpRoomEnvironmentApplier.Owns(volume);
+
+		// the multiplier last asked for, applied again when a room gives the sky back
+		private float _multiplier = 1f;
+
+		/// <summary>
+		/// A room took the sky over or gave it back. While it has it, its volume decides the sky alone; after, the
+		/// sky is scaled again from what the scene and the table set.
+		/// </summary>
+		internal static void RoomChanged() => _instance?.SetSkyIntensity(_instance._multiplier);
 
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
 		private static void Register()
@@ -68,11 +78,13 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void SetSkyIntensity(float multiplier)
 		{
+			_multiplier = multiplier;
 			// out of the way first: the sky is read as it is without this volume
 			if (_volume != null) {
 				_volume.enabled = false;
 			}
-			var source = Mathf.Approximately(multiplier, 1f) ? null : ResolveSky();
+			// a room's sky is the room's: its volume is above this one, and the sky read here would be the room's
+			var source = Mathf.Approximately(multiplier, 1f) || HdrpRoomEnvironmentApplier.IsActive ? null : ResolveSky();
 			if (source == null) {
 				return;
 			}
