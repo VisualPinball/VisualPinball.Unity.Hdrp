@@ -117,7 +117,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				On(gi.enable.value), On(frame.IsEnabled(FrameSettingsField.SSGI)),
 				shadowLights, shadows.cascadeShadowSplitCount.value, shadows.maxShadowDistance.value, On(frame.IsEnabled(FrameSettingsField.ShadowMaps)),
 				blur.intensity.value, On(frame.IsEnabled(FrameSettingsField.MotionBlur)),
-				RenderScale(), tracedLights)
+				RenderScale(cam), tracedLights)
 				+ DescribeCost(frame, ssr, gi, ao, bloom)
 				+ DescribeDlss(data);
 		}
@@ -196,10 +196,11 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
-		// HDRP resets the active DynamicResolutionHandler after each render, so read the main camera's own size
-		private static float RenderScale()
+		private static float RenderScale() => RenderScale(VpeGraphics.TargetCamera);
+
+		// HDRP resets the active DynamicResolutionHandler after each render, so read the camera's own size
+		private static float RenderScale(Camera cam)
 		{
-			var cam = VpeGraphics.TargetCamera;
 			if (cam == null || cam.pixelWidth <= 0) {
 				return 1f;
 			}
@@ -251,7 +252,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				ApplyCameraMotionBlur(cam, settings.MotionBlur != (int)VpeMotionBlur.Off);
 			}
 			ApplyVolume(settings);
-			ApplyVrVolume(cam);
+			ApplyVrVolume(cam, settings.AmbientOcclusion);
 			ApplyCameraRayTracing(cam, _tracing);
 			HdrpShadowCache.Refresh();
 			Logger.Info("Upscaling {Upscaler} {Quality} (DLSS detected: {Dlss}, FSR 2 detected: {Fsr2})",
@@ -531,11 +532,12 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static bool _vr;
 
 		// What a headset leaves out of the volumes, in a volume of its own above all others, so the tables'
-		// profiles keep what they say: no depth of field, no motion blur, and the reference exposure, unless the
-		// tables' volumes fix an exposure of their own. Exists while the settings go to a headset.
+		// profiles keep what they say: no depth of field, no motion blur, no ambient occlusion when the profile
+		// has none, and the reference exposure, unless the tables' volumes fix an exposure of their own. Exists
+		// while the settings go to a headset.
 		private static Volume _vrVolume;
 
-		private static void ApplyVrVolume(Camera cam)
+		private static void ApplyVrVolume(Camera cam, bool ambientOcclusion)
 		{
 			if (!_vr) {
 				DestroyVrVolume();
@@ -567,6 +569,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				ssr.enabled.Override(false);
 				ssr.enabledTransparent.Override(false);
 				profile.Add<GlobalIllumination>().enable.Override(false);
+				// held off when the profile has none, whatever a local volume above the tables' says
+				profile.Add<ScreenSpaceAmbientOcclusion>().intensity.Override(0f);
 				var exposure = profile.Add<Exposure>();
 				exposure.mode.Override(ExposureMode.Fixed);
 				exposure.fixedExposure.Override(VpeVrGraphics.ReferenceExposureEv100);
@@ -580,6 +584,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				layer++;
 			}
 			_vrVolume.gameObject.layer = layer;
+			if (_vrVolume.sharedProfile.TryGet<ScreenSpaceAmbientOcclusion>(out var heldOff)) {
+				heldOff.active = !ambientOcclusion;
+			}
 			// An automatic exposure pumps with the head, a physical one would take the headset camera's
 			// properties. Only a fixed one the tables' volumes set stays: when every volume the camera may see,
 			// global or local, that sets an exposure mode sets it fixed.

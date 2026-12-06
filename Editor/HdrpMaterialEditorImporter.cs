@@ -54,17 +54,40 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				SetAssetNormalPacking(profile?.Decal?.NormalMap);
 			}
 
-			var resolver = new HdrpMaterialResolver(
+			// the resolver copies its templates into the materials it makes: they're temporary, destroyed below
+			var templates = new[] {
 				NewLitTemplate("VpeImportLitOpaque"),
 				NewLitTemplate("VpeImportLitTransparent"),
-				litTranslucentThinTemplate: NewLitTemplate("VpeImportLitTranslucent"),
-				fabricSilkTemplate: NewFabricSilkTemplate(),
-				decalTemplate: NewDecalTemplate(),
-				materialOverrides: FindShaderGraphTemplates(payload),
-				insertHybridTemplate: NewInsertTemplate("Pinball/Insert Hybrid"),
-				insertCoverTemplate: NewInsertTemplate("Pinball/Insert Cover"),
-				unlitTemplate: NewUnlitTemplate());
+				NewLitTemplate("VpeImportLitTranslucent"),
+				NewFabricSilkTemplate(),
+				NewDecalTemplate(),
+				NewInsertTemplate("Pinball/Insert Hybrid"),
+				NewInsertTemplate("Pinball/Insert Cover"),
+				NewUnlitTemplate(),
+			};
+			try {
+				return ApplyProfiles(tableRoot, payload, materialAssetFolder, resolveNode, texturesById, new HdrpMaterialResolver(
+					templates[0],
+					templates[1],
+					litTranslucentThinTemplate: templates[2],
+					fabricSilkTemplate: templates[3],
+					decalTemplate: templates[4],
+					materialOverrides: FindShaderGraphTemplates(payload),
+					insertHybridTemplate: templates[5],
+					insertCoverTemplate: templates[6],
+					unlitTemplate: templates[7]));
+			} finally {
+				foreach (var template in templates) {
+					if (template) {
+						Object.DestroyImmediate(template);
+					}
+				}
+			}
+		}
 
+		private static VpeMaterialImportResult ApplyProfiles(Transform tableRoot, VpeMaterialsPayload payload, string materialAssetFolder,
+			Func<string, Transform> resolveNode, IReadOnlyDictionary<string, Texture2D> texturesById, HdrpMaterialResolver resolver)
+		{
 			var provider = new AssetTextureProvider(texturesById);
 			var profilesByName = new Dictionary<string, VpeMaterialProfile>(StringComparer.Ordinal);
 			var profilesById = new Dictionary<string, VpeMaterialProfile>(StringComparer.Ordinal);

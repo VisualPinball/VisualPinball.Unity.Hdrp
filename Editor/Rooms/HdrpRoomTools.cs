@@ -285,7 +285,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				findings.Add(new Finding(Severity.Info, $"{transparent} transparent materials: keep them few, they cost the most in a headset."));
 			}
 
-			foreach (var volume in Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)) {
+			foreach (var volume in Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude)) {
 				var profile = volume.HasInstantiatedProfile() ? volume.profile : volume.sharedProfile;
 				if (profile && profile.TryGet<Exposure>(out var exposure) && exposure.active
 					&& ((exposure.mode.overrideState || exposure.fixedExposure.overrideState)
@@ -358,10 +358,11 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			var loading = new System.Threading.CancellationTokenSource();
 			_previewLoading = loading;
 			GameObject table = null;
+			var reader = new RuntimePackageReader(path);
 			try {
 				// outside play mode nobody registered the pipeline's materials yet
 				VpeMaterialResolverBootstrap.EnsureRegistered();
-				table = await new RuntimePackageReader(path).ImportIntoScene(container.transform, loading.Token);
+				table = await reader.ImportIntoScene(container.transform, loading.Token);
 				if (!container || _preview != container) {
 					// removed or replaced meanwhile: nothing of this request stays, also a root made after its
 					// container was gone
@@ -371,8 +372,11 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 					if (table) {
 						Object.DestroyImmediate(table);
 					}
+					reader.SceneImport?.Dispose();
 					return;
 				}
+				// its meshes, textures and materials go with the preview
+				_previewImport = reader.SceneImport;
 				foreach (var t in container.GetComponentsInChildren<Transform>(true)) {
 					t.gameObject.hideFlags |= HideFlags.DontSaveInEditor;
 				}
@@ -384,12 +388,14 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				Selection.activeGameObject = table;
 			} catch (OperationCanceledException) {
 				// removed or replaced meanwhile
+				reader.SceneImport?.Dispose();
 			} catch (Exception e) {
 				if (_preview == container) {
 					RemovePreview();
 				} else if (container) {
 					Object.DestroyImmediate(container);
 				}
+				reader.SceneImport?.Dispose();
 				Debug.LogException(e);
 				EditorUtility.DisplayDialog("Preview With Table", e.Message, "OK");
 			} finally {
@@ -426,6 +432,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				Object.DestroyImmediate(_preview);
 			}
 			_preview = null;
+			_previewImport?.Dispose();
+			_previewImport = null;
 			// one left from before a domain reload: never saved, so the flags tell it from authored objects
 			for (var i = 0; i < SceneManager.sceneCount; i++) {
 				var scene = SceneManager.GetSceneAt(i);
@@ -441,6 +449,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 		}
 
 		private static GameObject _preview;
+		private static IDisposable _previewImport;
 		private static System.Threading.CancellationTokenSource _previewLoading;
 
 		#endregion
@@ -658,7 +667,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			}
 			var influence = hdrp.influenceVolume;
 			var box = influence.shape == InfluenceShape.Box;
-			var size = box ? influence.boxSize : Vector3.one * (2f * influence.sphereRadius);
+			// HDRP sizes its influence in metres, whatever the probe's scale; the package in the node's own units
+			var size = Unscaled(box ? influence.boxSize : Vector3.one * (2f * influence.sphereRadius), probe.transform.lossyScale);
 			var blend = box
 				? Mathf.Max(MaxComponent(influence.boxBlendDistancePositive), MaxComponent(influence.boxBlendDistanceNegative))
 				: influence.sphereBlendDistance;
@@ -676,6 +686,10 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 		}
 
 		private static float MaxComponent(Vector3 v) => Mathf.Max(v.x, Mathf.Max(v.y, v.z));
+
+		private static Vector3 Unscaled(Vector3 size, Vector3 scale) => new(Unscaled(size.x, scale.x), Unscaled(size.y, scale.y), Unscaled(size.z, scale.z));
+
+		private static float Unscaled(float size, float scale) => Mathf.Abs(scale) > 1e-6f ? size / Mathf.Abs(scale) : size;
 
 		private static float RangeCompression(ReflectionProbe probe)
 		{
@@ -801,7 +815,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			if (selected) {
 				return selected;
 			}
-			var rooms = Object.FindObjectsByType<RoomComponent>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+			var rooms = Object.FindObjectsByType<RoomComponent>(FindObjectsInactive.Exclude);
 			if (rooms.Length == 1) {
 				return rooms[0];
 			}

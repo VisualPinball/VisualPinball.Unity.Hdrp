@@ -131,7 +131,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			// HDRP centres a probe's influence on its transform and keeps the capture point apart, in proxy space,
 			// which is the influence volume's when it projects onto the box: the probe sits at the box's centre and
-			// looks back at the node.
+			// looks back at the node. HDRP ignores the transform's scale, so the node's goes into the sizes, which the
+			// package has in the node's units, as the built-in probes read them (VpeRoomEnvironment.AddBuiltInProbe).
+			var scale = node.lossyScale;
 			var go = new GameObject("Reflection Probe");
 			go.SetActive(false);
 			go.transform.SetParent(node, false);
@@ -144,13 +146,14 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			data.multiplier = spec.Intensity;
 			var influence = data.influenceVolume;
 			influence.shape = InfluenceShape.Box;
-			influence.boxSize = spec.Size;
+			// a mirrored node turns the box around, it doesn't make it smaller
+			influence.boxSize = Vector3.Scale(spec.Size, new Vector3(Mathf.Abs(scale.x), Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
 			var blend = Vector3.one * Mathf.Max(0f, spec.BlendDistance);
 			influence.boxBlendDistancePositive = blend;
 			influence.boxBlendDistanceNegative = blend;
 			ref var proxy = ref data.settingsRaw.proxySettings;
 			proxy.useInfluenceVolumeAsProxyVolume = spec.BoxProjection;
-			proxy.capturePositionProxySpace = -spec.Offset;
+			proxy.capturePositionProxySpace = -Vector3.Scale(spec.Offset, scale);
 			go.SetActive(true);
 			return probe;
 		}
