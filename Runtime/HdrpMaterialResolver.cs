@@ -61,6 +61,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// gltFast-imported textures and side-channel textures both pass through here; the cache is
 		// keyed on the source Texture2D so identity alone determines reuse.
 		private readonly Dictionary<Texture2D, Texture> _repackedNormalCache = new();
+		// per import that owns its derived textures (see IVpeDerivedTextureOwner)
+		private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IVpeDerivedTextureOwner, Dictionary<Texture2D, Texture>> _ownedRepacks = new();
 		private static readonly HashSet<string> _loggedMissingBaseColorMap = new();
 		private static readonly HashSet<string> _loggedApronBaseAssignments = new();
 		private static readonly HashSet<string> _loggedApronImportedDump = new();
@@ -1256,6 +1258,21 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Texture repacked;
 			if (!src) {
 				repacked = texture;
+			} else if (textures is IVpeDerivedTextureOwner { AdoptsDerived: true } owner) {
+				// an import that owns what is derived for it (a room): made for it alone, outside the shared cache,
+				// and destroyed with it
+				var own = _ownedRepacks.GetOrCreateValue(owner);
+				if (!own.TryGetValue(src, out var mine) || !mine) {
+					mine = fromImportedMaterial
+						? RepackNormalMapForHdrpCpuFallback(src, runtimeCompress: textureRef.RuntimeCompress)
+						: RepackNormalMapForHdrp(src, textureRef.Packing, textureRef.RuntimeCompress);
+					own[src] = mine;
+					// a normal map that needs no repacking is the source itself, which isn't derived
+					if (mine != src) {
+						owner.Adopt(mine);
+					}
+				}
+				repacked = mine;
 			} else if (_repackedNormalCache.TryGetValue(src, out var cached)) {
 				repacked = cached;
 			} else {
