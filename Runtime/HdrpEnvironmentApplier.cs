@@ -152,7 +152,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (_stack == null || !_stack.isValid) {
 				_stack = manager.CreateStack();
 			}
-			var camera = Camera.main;
+			// the camera the player renders with (VR: the rig's), else Camera.main
+			var camera = VpeGraphics.TargetCamera;
 			var data = camera != null ? camera.GetComponent<HDAdditionalCameraData>() : null;
 			var anchor = data != null && data.volumeAnchorOverride != null ? data.volumeAnchorOverride : camera != null ? camera.transform : null;
 			var mask = data != null ? (int)data.volumeLayerMask : ~0;
