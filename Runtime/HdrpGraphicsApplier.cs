@@ -558,7 +558,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				var blur = profile.Add<MotionBlur>();
 				blur.intensity.Override(0f);
 				// screen-space effects that render one eye only, whatever a local volume says
-				profile.Add<ScreenSpaceReflection>().enabled.Override(false);
+				var ssr = profile.Add<ScreenSpaceReflection>();
+				ssr.enabled.Override(false);
+				ssr.enabledTransparent.Override(false);
 				profile.Add<GlobalIllumination>().enable.Override(false);
 				var exposure = profile.Add<Exposure>();
 				exposure.mode.Override(ExposureMode.Fixed);
@@ -586,8 +588,13 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				// read only: no clone of a profile only looked at
 				var seen = v.HasInstantiatedProfile() ? v.profile : v.sharedProfile;
 				if (seen.TryGet<Exposure>(out var e) && e.active && e.mode.overrideState) {
-					overriding++;
-					if (e.mode.value == ExposureMode.Fixed) {
+					// a local volume may not reach the headset: only a global one's fixed exposure is sure to apply,
+					// while any other mode keeps the reference
+					var isFixed = e.mode.value == ExposureMode.Fixed;
+					if (v.isGlobal || !isFixed) {
+						overriding++;
+					}
+					if (v.isGlobal && isFixed) {
 						fixedOnes++;
 					}
 				}
