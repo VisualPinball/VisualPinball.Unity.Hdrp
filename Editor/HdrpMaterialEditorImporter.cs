@@ -62,7 +62,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				decalTemplate: NewDecalTemplate(),
 				materialOverrides: FindShaderGraphTemplates(payload),
 				insertHybridTemplate: NewInsertTemplate("Pinball/Insert Hybrid"),
-				insertCoverTemplate: NewInsertTemplate("Pinball/Insert Cover"));
+				insertCoverTemplate: NewInsertTemplate("Pinball/Insert Cover"),
+				unlitTemplate: NewUnlitTemplate());
 
 			var provider = new AssetTextureProvider(texturesById);
 			var profilesByName = new Dictionary<string, VpeMaterialProfile>(StringComparer.Ordinal);
@@ -159,6 +160,12 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 		{
 			var shader = Shader.Find("HDRP/Lit");
 			return shader ? new Material(shader) { name = name } : null;
+		}
+
+		private static Material NewUnlitTemplate()
+		{
+			var shader = Shader.Find("HDRP/Unlit");
+			return shader ? new Material(shader) { name = "VpeImportUnlit" } : null;
 		}
 
 		private static Material NewInsertTemplate(string shaderName)

@@ -664,8 +664,10 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			var unlit = new VpeUnlitProfile {
 				BaseColor = {
 					Color = SafeGetColor(material, "_UnlitColor", SafeGetColor(material, "_BaseColor", Color.white)),
-					Texture = ctx.CaptureImportedTextureRef(material, "_UnlitColorMap")
-						?? ctx.CaptureImportedTextureRef(material, "_BaseColorMap"),
+					// the side channel, as the lit profiles: a player's unlit material doesn't depend on
+					// glTFast keeping its own unlit graph
+					Texture = ctx.CaptureSideChannelTextureRef(material, "_UnlitColorMap", VpeColorSpaces.SRgb)
+						?? ctx.CaptureSideChannelTextureRef(material, "_BaseColorMap", VpeColorSpaces.SRgb),
 				},
 				SurfaceType = HdrpSurfaceTypeToString(
 					SafeGetFloat(material, "_SurfaceType", 0f),

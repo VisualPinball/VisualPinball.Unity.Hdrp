@@ -52,6 +52,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private readonly Material _decalTemplate;
 		private readonly Material _insertHybridTemplate;
 		private readonly Material _insertCoverTemplate;
+		private readonly Material _unlitTemplate;
 		private readonly Dictionary<string, Material> _materialOverrides;
 		private static readonly int MainTextureProperty = Shader.PropertyToID("_MainTex");
 		private const string NormalRepackShaderResourcePath = "VpePackNormalForHdrp";
@@ -86,8 +87,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Material decalTemplate = null,
 			Dictionary<string, Material> materialOverrides = null,
 			Material insertHybridTemplate = null,
-			Material insertCoverTemplate = null)
+			Material insertCoverTemplate = null,
+			Material unlitTemplate = null)
 		{
+			_unlitTemplate = unlitTemplate;
 			_litOpaqueTemplate = litOpaqueTemplate;
 			_litTransparentTemplate = litTransparentTemplate;
 			_litTranslucentThinTemplate = litTranslucentThinTemplate;
@@ -112,6 +115,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				VpeMaterialTypes.Metal => true,
 				VpeMaterialTypes.Rubber => true,
 				VpeMaterialTypes.Dmd => true,
+				VpeMaterialTypes.Unlit => _unlitTemplate,
 				_ => false,
 			};
 		}
@@ -137,8 +141,41 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				VpeMaterialTypes.Metal => BuildShaderGraphMaterial(profile, profile.Metal) ?? BuildLit(profile, textures, importedMaterial),
 				VpeMaterialTypes.Rubber => BuildShaderGraphMaterial(profile, profile.Rubber) ?? BuildLit(profile, textures, importedMaterial),
 				VpeMaterialTypes.Dmd => BuildShaderGraphMaterial(profile, profile.Dmd),
+				VpeMaterialTypes.Unlit => BuildUnlit(profile, textures, importedMaterial),
 				_ => null,
 			};
+		}
+
+		// Unlit surfaces (neon signs, screens, painted backdrops): HDRP/Unlit, whose colour isn't exposed, so it
+		// shows as authored at any exposure, like URP's unlit.
+		private Material BuildUnlit(VpeMaterialProfile profile, IVpeTextureProvider textures, Material imported)
+		{
+			var unlit = profile.Unlit;
+			if (unlit == null) {
+				return null;
+			}
+			if (_materialOverrides.TryGetValue(profile.Name ?? string.Empty, out var overrideTemplate) && overrideTemplate) {
+				return new Material(overrideTemplate) { name = profile.Name };
+			}
+			if (!_unlitTemplate) {
+				return null;
+			}
+			var material = new Material(_unlitTemplate) { name = profile.Name, enableInstancing = true };
+			var baseColor = unlit.BaseColor ?? new VpeColorAndTexture();
+			SetColor(material, "_UnlitColor", baseColor.Color);
+			SetColor(material, "_Color", baseColor.Color);
+			SetTexture(material, "_UnlitColorMap", baseColor.Texture, textures, imported);
+			var transparent = unlit.SurfaceType == VpeSurfaceTypes.Transparent;
+			var alphaTest = unlit.SurfaceType == VpeSurfaceTypes.AlphaTest;
+			SetFloat(material, "_SurfaceType", transparent ? 1f : 0f);
+			SetFloat(material, "_BlendMode", 0f);
+			SetFloat(material, "_AlphaCutoffEnable", alphaTest ? 1f : 0f);
+			SetFloat(material, "_AlphaCutoff", unlit.AlphaCutoff);
+			SetFloat(material, "_DoubleSidedEnable", unlit.DoubleSided ? 1f : 0f);
+			material.doubleSidedGI = unlit.DoubleSided;
+			// derives keywords, blend, cull, z-write and the render queue from the properties above
+			HDMaterial.ValidateMaterial(material);
+			return material;
 		}
 
 		private Material BuildInsertShaderMaterial(string name, VpeInsertShaderProfile profile,
@@ -1238,6 +1275,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// graph, and legacy Built-in materials may reuse yet other names.
 		private static Texture GetImportedTexture(Material imported, string vpeProperty)
 		{
+			// an unlit material's colour map is the glTF's base colour too
+			if (vpeProperty == "_UnlitColorMap") {
+				vpeProperty = "_BaseColorMap";
+			}
 			string[] aliases = vpeProperty switch {
 				"_BaseColorMap" => new[] {
 					"_BaseColorMap",
