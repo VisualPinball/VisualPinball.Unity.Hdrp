@@ -219,6 +219,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			_sizes.Remove(hd);
 			_placementChecks.Remove(hd);
+			_lightPoses.Remove(hd);
 			if (_lights.Remove(hd, out var original)) {
 				hd.SetShadowUpdateMode(original.Mode);
 				hd.alwaysDrawDynamicShadows = original.AlwaysDynamic;
@@ -237,8 +238,15 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 			Sweep();
 			CheckPlacement();
+			// HDRP redraws a light's map on its own when the light moves (updateUponLightMovement), for where the
+			// headset is then
+			if (LightsMoved()) {
+				RebaseXrView();
+			}
 			if (_request) {
 				_request = false;
+				// whatever asked for it, the cascade is drawn for where the headset is now
+				RebaseXrView();
 				_gone.Clear();
 				foreach (var light in _lights.Keys) {
 					if (light == null) {
@@ -465,12 +473,20 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
+		// How far a headset has to move or turn from where the cascade was last drawn for a new one: a head is
+		// never still, and redrawing it for every millimetre would make the cache useless in VR.
+		internal const float XrPositionStep = 0.25f;
+		internal const float XrAngleStep = 15f;
+
 		// The cascade follows the camera: where it stands and what it sees.
 		private static Hash128 ViewHash()
 		{
-			var cam = Camera.main;
+			var cam = VpeGraphics.TargetCamera;
 			if (cam == null) {
 				return default;
+			}
+			if (VpeGraphics.IsXrCamera(cam)) {
+				return XrViewHash(cam);
 			}
 			var hash = new Hash128();
 			var t = cam.transform;
@@ -481,6 +497,114 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			hash.Append(cam.fieldOfView); hash.Append(cam.aspect); hash.Append(cam.nearClipPlane); hash.Append(cam.farClipPlane);
 			hash.Append(cam.orthographic ? cam.orthographicSize : 0f);
 			return hash;
+		}
+
+		private static XrViewAnchor _xrAnchor;
+
+		private static Hash128 XrViewHash(Camera cam)
+		{
+			var t = cam.transform;
+			_xrAnchor.Update(cam, t.position, t.rotation, EyeProjections(cam));
+			return _xrAnchor.Hash;
+		}
+
+		// Where each cached light was last frame, while a headset renders.
+		private readonly Dictionary<HDAdditionalLightData, (Vector3 Position, Quaternion Rotation)> _lightPoses = new();
+
+		private bool LightsMoved()
+		{
+			var cam = VpeGraphics.TargetCamera;
+			if (cam == null || !VpeGraphics.IsXrCamera(cam)) {
+				_lightPoses.Clear();
+				return false;
+			}
+			var moved = false;
+			foreach (var light in _lights.Keys) {
+				if (light == null) {
+					continue;
+				}
+				var t = light.transform;
+				var pose = (t.position, t.rotation);
+				if (!_lightPoses.TryGetValue(light, out var last) || last != pose) {
+					moved |= _lightPoses.ContainsKey(light);
+					_lightPoses[light] = pose;
+				}
+			}
+			return moved;
+		}
+
+		// A redraw for another reason (a caster or a light moved, the settings changed) draws the cascade where the
+		// headset is now, so the next step is measured from there.
+		private static void RebaseXrView()
+		{
+			var cam = VpeGraphics.TargetCamera;
+			if (cam != null && VpeGraphics.IsXrCamera(cam)) {
+				var t = cam.transform;
+				_xrAnchor.Rebase(cam, t.position, t.rotation, EyeProjections(cam));
+			}
+		}
+
+		// What the cascades are fitted to: the frustum culled for both eyes, which the eyes' projections make up
+		// (asymmetric and wider than the camera's own field of view), along with the clip planes.
+		private static XrProjection EyeProjections(Camera cam) => cam.stereoEnabled
+			? new XrProjection(cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Left), cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Right))
+			: new XrProjection(cam.projectionMatrix, cam.projectionMatrix);
+
+		internal readonly struct XrProjection : System.IEquatable<XrProjection>
+		{
+			public readonly Matrix4x4 Left;
+			public readonly Matrix4x4 Right;
+
+			public XrProjection(Matrix4x4 left, Matrix4x4 right)
+			{
+				Left = left;
+				Right = right;
+			}
+
+			public bool Equals(XrProjection other) => Left == other.Left && Right == other.Right;
+		}
+
+		/// <summary>
+		/// The pose a headset's cascade was last drawn for. The view counts as the same until the head moved or
+		/// turned a step away from it (no buckets, so jitter around an edge doesn't redraw), or the camera or the
+		/// eyes' projections changed.
+		/// </summary>
+		internal struct XrViewAnchor
+		{
+			private Camera _camera;
+			private Vector3 _position;
+			private Quaternion _rotation;
+			private XrProjection _projection;
+			private int _generation;
+			private bool _set;
+
+			public Hash128 Hash { get; private set; }
+
+			/// <returns>Whether the view counts as a new one.</returns>
+			public bool Update(Camera camera, Vector3 position, Quaternion rotation, XrProjection projection)
+			{
+				if (_set && ReferenceEquals(camera, _camera) && projection.Equals(_projection)
+				    && Vector3.Distance(position, _position) < XrPositionStep
+				    && Quaternion.Angle(rotation, _rotation) < XrAngleStep) {
+					return false;
+				}
+				Rebase(camera, position, rotation, projection);
+				_generation++;
+				var hash = new Hash128();
+				hash.Append(_generation);
+				Hash = hash;
+				return true;
+			}
+
+			/// <summary>Moves the anchor to where the cascade was just drawn, without counting a new view.</summary>
+			public void Rebase(Camera camera, Vector3 position, Quaternion rotation, XrProjection projection)
+			{
+				_set = true;
+				_camera = camera;
+				_position = position;
+				_rotation = rotation;
+				_projection = projection;
+			}
 		}
 
 		private void OnDestroy()
