@@ -203,6 +203,11 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (cam == null || cam.pixelWidth <= 0) {
 				return 1f;
 			}
+			// a headset's eye textures already have the VR resolution scale in them, and VPE's VR settings turn HDRP's
+			// dynamic resolution and upscalers off for stereo cameras, so nothing renders below the eye textures
+			if (cam.stereoEnabled) {
+				return 1f;
+			}
 			var hd = HDCamera.GetOrCreate(cam);
 			return hd.actualWidth > 0 ? Mathf.Min(1f, hd.actualWidth / (float)cam.pixelWidth) : 1f;
 		}
