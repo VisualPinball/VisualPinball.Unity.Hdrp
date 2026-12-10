@@ -1204,7 +1204,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// dirty the shared asset).
 		internal static Volume FindGlobalVolume(int layerMask = ~0)
 		{
-			var volumes = Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+			var volumes = Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude);
 			Volume best = null;
 			foreach (var v in volumes) {
 				if (!v.isGlobal || !v.enabled || !v.gameObject.activeInHierarchy || (layerMask & (1 << v.gameObject.layer)) == 0

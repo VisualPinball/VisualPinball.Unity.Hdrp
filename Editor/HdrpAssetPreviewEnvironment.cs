@@ -80,7 +80,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 					lightData = light.gameObject.AddComponent<HDAdditionalLightData>();
 					HDAdditionalLightData.InitDefaultHDAdditionalLightData(lightData);
 				}
-				lightData.SetIntensity(i == 0 ? KeyLux : FillLux, LightUnit.Lux);
+				light.intensity = LightUnitUtils.ConvertIntensity(light, i == 0 ? KeyLux : FillLux, LightUnit.Lux, LightUnitUtils.GetNativeLightUnit(light.type));
+				light.lightUnit = LightUnit.Lux;
 				lightData.EnableShadows(false);
 			}
 

@@ -779,12 +779,12 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				return false;
 			}
 
-			var propertyCount = ShaderUtil.GetPropertyCount(shader);
+			var propertyCount = shader.GetPropertyCount();
 			for (var i = 0; i < propertyCount; i++) {
-				if (!string.Equals(ShaderUtil.GetPropertyName(shader, i), propertyName, StringComparison.Ordinal)) {
+				if (!string.Equals(shader.GetPropertyName(i), propertyName, StringComparison.Ordinal)) {
 					continue;
 				}
-				return string.Equals(ShaderUtil.GetPropertyType(shader, i).ToString(), "TexEnv", StringComparison.Ordinal);
+				return shader.GetPropertyType(i) == ShaderPropertyType.Texture;
 			}
 			return false;
 		}
