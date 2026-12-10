@@ -17,6 +17,7 @@
 // ReSharper disable UnusedType.Global
 // ReSharper disable CheckNamespace
 
+using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering.HighDefinition;
 using VisualPinball.Engine.VPT.Light;
@@ -117,7 +118,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			// A cone wide enough to reach the whole insert from just below it,
 			// its inner cone most of that so the edge is soft; a small source, no
 			// volumetrics and no shadows: the cheapest light that does the job.
-			hdLight.SetSpotAngle(147f, 62f);
+			light.spotAngle = 147f;
+			light.innerSpotAngle = 62f * 147f / 100f;
 			light.shapeRadius = 0.002f;
 			hdLight.affectsVolumetric = false;
 			hdLight.volumetricDimmer = 0f;
@@ -157,8 +159,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			var hdLight = light.GetComponent<HDAdditionalLightData>();
 			if (hdLight != null) {
 //				hdLight.spotLightShape = SpotLightShape.Pyramid;
-				hdLight.SetSpotAngle(angle);
-				hdLight.aspectRatio = aspectRatio;
+				light.spotAngle = angle;
+				light.innerSpotAngle = 360f / math.PI * math.atan(aspectRatio * math.tan(angle * math.PI / 360f));
+				hdLight.UpdateAllLightValues();
 			}
 		}
 	}

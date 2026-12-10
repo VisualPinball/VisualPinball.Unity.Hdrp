@@ -150,7 +150,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 
 		private void DisableNonTableLights(Transform tableRoot)
 		{
-			var lights = UnityEngine.Object.FindObjectsOfType<Light>(true);
+			var lights = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Include);
 			foreach (var light in lights) {
 				if (!light) {
 					continue;

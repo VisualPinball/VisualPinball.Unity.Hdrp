@@ -176,7 +176,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (_playfield == null) {
 				_playfield = FindAnyObjectByType<PlayfieldComponent>();
 			}
-			foreach (var ball in FindObjectsByType<BallComponent>(FindObjectsSortMode.None)) {
+			foreach (var ball in FindObjectsByType<BallComponent>()) {
 				if (!_probes.ContainsKey(ball)) {
 					_probes[ball] = CreateProbe(ball);
 				}
