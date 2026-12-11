@@ -95,8 +95,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			if (state == UnityEditor.PlayModeStateChange.ExitingPlayMode) {
 				// Release transient GPU state while keeping passes registered for Scene View / disabled domain reload.
-				Shader.SetGlobalFloat(VpeInsertSkyAverage.SkyAverageValidPropertyId, 0f);
-				Shader.SetGlobalFloat(VpeInsertSkyAverage.SkyAveragePropertyId, 0f);
+				VpeInsertSkyAverage.ResetGlobals();
+				Shader.SetGlobalTexture(VpeInsertSkyAverage.SkyAverageTexPropertyId, null);
 				ReleaseTexture();
 			}
 		}
@@ -138,14 +138,16 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static void UnregisterPasses()
 		{
 			if (_computePass != null) {
-				CustomPassVolume.UnregisterGlobalCustomPass(CustomPassInjectionPoint.BeforeRendering, _computePass);
+				CustomPassVolume.UnregisterGlobalCustomPass(_computePass);
 				_computePass = null;
 			}
 			if (_resetPass != null) {
-				CustomPassVolume.UnregisterGlobalCustomPass(CustomPassInjectionPoint.AfterPostProcess, _resetPass);
+				CustomPassVolume.UnregisterGlobalCustomPass(_resetPass);
 				_resetPass = null;
 			}
 			_passesRegistered = false;
+			VpeInsertSkyAverage.ResetGlobals();
+			Shader.SetGlobalTexture(VpeInsertSkyAverage.SkyAverageTexPropertyId, null);
 			ReleaseTexture();
 		}
 
@@ -236,8 +238,6 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			_cubeArrayKernel = -1;
 			_shaderLoadAttempted = false;
 			_hooksRegistered = false;
-			Shader.SetGlobalFloat(VpeInsertSkyAverage.SkyAverageValidPropertyId, 0f);
-			Shader.SetGlobalFloat(VpeInsertSkyAverage.SkyAveragePropertyId, 0f);
 		}
 	}
 }
