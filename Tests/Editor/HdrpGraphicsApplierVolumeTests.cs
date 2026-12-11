@@ -570,6 +570,31 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		}
 
 		[Test]
+		public void ApplyVolumeForTests_DoesNotMutateStaticShadowOrTracingState()
+		{
+			var (_, profile) = CreateGlobalVolume();
+			profile.Add<ScreenSpaceReflection>(true);
+			profile.Add<GlobalIllumination>(false);
+
+			var before = HdrpGraphicsApplier.ShadowStateForTests;
+
+			var offSettings = BaseSettings();
+			offSettings.Shadows = (int)VpeShadows.Off;
+			offSettings.RayTracedShadows = false;
+			offSettings.RayTracedReflections = false;
+			HdrpGraphicsApplier.ApplyVolumeForTests(offSettings);
+			Assert.That(HdrpGraphicsApplier.ShadowStateForTests, Is.EqualTo(before));
+
+			var rtSettings = BaseSettings();
+			rtSettings.Shadows = (int)VpeShadows.High;
+			rtSettings.RayTracedShadows = true;
+			rtSettings.RayTracedReflections = true;
+			rtSettings.RayTracedGlobalIllumination = true;
+			HdrpGraphicsApplier.ApplyVolumeForTests(rtSettings);
+			Assert.That(HdrpGraphicsApplier.ShadowStateForTests, Is.EqualTo(before));
+		}
+
+		[Test]
 		public void SsgiAndSsr_RemainConsistentAcrossAllQualityLevels()
 		{
 			var (_, profile) = CreateGlobalVolume();

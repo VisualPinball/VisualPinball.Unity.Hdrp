@@ -718,6 +718,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		internal static void ApplyVolumeForTests(VpeGraphicsSettings s) => ApplyVolume(s, applySceneEffects: false);
 
+		internal static (VpeShadows Shadows, bool RayTracedShadows, bool Tracing) ShadowStateForTests => (_shadows, _rayTracedShadows, _tracing);
+
 		private static void ApplyVolume(VpeGraphicsSettings s, bool applySceneEffects = true)
 		{
 			// All active global volumes blend, and the table's and the player's can share a priority, so
@@ -726,10 +728,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			// volumes also receive SSR/GI overrides so they cannot bypass reflection quality or full-res SSGI.
 			ReleaseOrphanedProfiles();
 			ForgetOrphanedOriginals();
-			_shadows = (VpeShadows)Mathf.Clamp(s.Shadows, 0, 2);
+			var shadowsSetting = (VpeShadows)Mathf.Clamp(s.Shadows, 0, 2);
 			// ray-traced effects only where the active pipeline asset can trace
 			var rayTracing = IsRayTracingAvailable();
-			_rayTracedShadows = s.RayTracedShadows && _shadows != VpeShadows.Off && IsEffectSupported(VpeEffect.RayTracedShadows);
+			var rayTracedShadows = s.RayTracedShadows && shadowsSetting != VpeShadows.Off && IsEffectSupported(VpeEffect.RayTracedShadows);
 			var cam = Camera.main;
 			var camMask = VolumeLayerMaskOf(cam);
 			var globalVolumes = FindGlobalVolumes(cam);
@@ -740,8 +742,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			var recursive = s.RayTracedRecursiveRendering && rayTracing && globalVolumes.Count > 0;
 			// what needs the light cluster; traced shadows don't
 			var tracing = rtReflections || rtGlobalIllumination || recursive;
-			_tracing = _rayTracedShadows || tracing;
 			if (applySceneEffects) {
+				_shadows = shadowsSetting;
+				_rayTracedShadows = rayTracedShadows;
+				_tracing = rayTracedShadows || tracing;
 				ApplyLightShadows();
 			}
 			var reflections = s.ScreenSpaceReflections || rtReflections;
@@ -871,7 +875,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Logger.Info("Ray tracing {State} (GPU support: {Gpu}, pipeline asset: {Asset}, volumes: {Volumes}); shadows {Shadows}, reflections {Reflections}, GI {Gi}, recursive {Recursive}.",
 				rayTracing ? "available" : "unavailable", SystemInfo.supportsRayTracing,
 				GraphicsSettings.currentRenderPipeline != null ? GraphicsSettings.currentRenderPipeline.name : "none",
-				string.Join(", ", globalVolumes.ConvertAll(v => v.name)), _rayTracedShadows, rtReflections, rtGlobalIllumination, recursive);
+				string.Join(", ", globalVolumes.ConvertAll(v => v.name)), rayTracedShadows, rtReflections, rtGlobalIllumination, recursive);
 		}
 
 		private static void ApplyScreenSpaceReflection(ScreenSpaceReflection ssr, bool reflections, bool rtReflections, VpeReflectionQuality reflectionQuality, bool activate)
