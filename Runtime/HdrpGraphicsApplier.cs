@@ -16,10 +16,14 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.HighDefinition;
 using VisualPinball.Unity;
+
+[assembly: InternalsVisibleTo("VisualPinball.Engine.Unity.Hdrp.Tests")]
+[assembly: InternalsVisibleTo("VisualPinball.Engine.Player.Hdrp.Tests")]
 
 namespace VisualPinball.Engine.Unity.Hdrp
 {
@@ -61,6 +65,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			ReleaseCameraRayTracing();
 			ShadowLights.Clear();
 			Originals.Clear();
+			ManagedVolumes.Clear();
 #if ENABLE_NVIDIA && ENABLE_NVIDIA_MODULE
 			ApplyDlssPresets();
 #endif
@@ -141,9 +146,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				? asset.currentPlatformRenderPipelineSettings.hdShadowInitParams.punctualShadowFilteringQuality.ToString()
 				: "?";
 			return string.Format(System.Globalization.CultureInfo.InvariantCulture,
-				"; lit {0}; ssr {1}, {2} steps; ssgi {3} size, {4} steps, denoise {5}/{6} size/second {7}; ao {8} size, {9} steps x {10}; bloom {11}; punctual shadow filter {12}",
+				"; lit {0}; ssr {1}, {2} steps, smoothness {3:0.##}-{4:0.##}; ssgi {5} size, {6} steps, denoise {7}/{8} size/second {9}; ao {10} size, {11} steps x {12}; bloom {13}; punctual shadow filter {14}",
 				frame.litShaderMode,
-				ssr.usedAlgorithm.value, ssr.rayMaxIterations,
+				ssr.usedAlgorithm.value, ssr.rayMaxIterations, ssr.minSmoothness, ssr.smoothnessFadeStart,
 				gi.fullResolutionSS.value ? "full" : "half", gi.maxRaySteps,
 				gi.denoiseSS ? "on" : "off", gi.halfResolutionDenoiserSS ? "half" : "full", gi.secondDenoiserPassSS ? "on" : "off",
 				ao.fullResolution ? "full" : "half", ao.stepCount, ao.directionCount,
@@ -659,7 +664,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 						text += $" enabled {ssr.enabled.value}{Mark(ssr.enabled)} transparent {ssr.enabledTransparent.value}{Mark(ssr.enabledTransparent)}";
 						break;
 					case GlobalIllumination gi:
-						text += $" enable {gi.enable.value}{Mark(gi.enable)}";
+						text += $" enable {gi.enable.value}{Mark(gi.enable)} fullRes {gi.fullResolutionSS.value}{Mark(gi.fullResolutionSS)}";
 						break;
 				}
 				parts.Add(text);
@@ -697,6 +702,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		private static void ForgetOrphanedOriginals()
 		{
+			ManagedVolumes.RemoveWhere(v => v == null);
 			List<VolumeParameter> orphaned = null;
 			foreach (var entry in Originals) {
 				if (entry.Value.Owner == null) {
@@ -710,108 +716,112 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
-		private static void ApplyVolume(VpeGraphicsSettings s)
+		internal static void ApplyVolumeForTests(VpeGraphicsSettings s) => ApplyVolume(s, applySceneEffects: false);
+
+		private static void ApplyVolume(VpeGraphicsSettings s, bool applySceneEffects = true)
 		{
 			// All active global volumes blend, and the table's and the player's can share a priority, so
 			// the settings go to every one of them that has the effect, not just the one that happens to
-			// win the tie (which made the result depend on load order).
+			// win the tie (which made the result depend on load order). Local volumes and previously managed
+			// volumes also receive SSR/GI overrides so they cannot bypass reflection quality or full-res SSGI.
 			ReleaseOrphanedProfiles();
 			ForgetOrphanedOriginals();
 			_shadows = (VpeShadows)Mathf.Clamp(s.Shadows, 0, 2);
 			// ray-traced effects only where the active pipeline asset can trace
 			var rayTracing = IsRayTracingAvailable();
 			_rayTracedShadows = s.RayTracedShadows && _shadows != VpeShadows.Off && IsEffectSupported(VpeEffect.RayTracedShadows);
-			var volumes = FindGlobalVolumes(Camera.main);
-			// the other ray-traced effects run on a volume; traced shadows are the lights' own
-			var rtReflections = s.RayTracedReflections && rayTracing && volumes.Count > 0;
-			var rtGlobalIllumination = s.RayTracedGlobalIllumination && rayTracing && volumes.Count > 0;
-			var recursive = s.RayTracedRecursiveRendering && rayTracing && volumes.Count > 0;
+			var cam = Camera.main;
+			var camMask = VolumeLayerMaskOf(cam);
+			var globalVolumes = FindGlobalVolumes(cam);
+			var localVolumes = FindLocalVolumes(cam);
+			// the other ray-traced effects run on a global volume; traced shadows are the lights' own
+			var rtReflections = s.RayTracedReflections && rayTracing && globalVolumes.Count > 0;
+			var rtGlobalIllumination = s.RayTracedGlobalIllumination && rayTracing && globalVolumes.Count > 0;
+			var recursive = s.RayTracedRecursiveRendering && rayTracing && globalVolumes.Count > 0;
 			// what needs the light cluster; traced shadows don't
 			var tracing = rtReflections || rtGlobalIllumination || recursive;
 			_tracing = _rayTracedShadows || tracing;
-			ApplyLightShadows();
-			if (volumes.Count == 0) {
-				// no volume runs the recursive rendering, so no glass may stay flagged for it (it wouldn't draw)
-				ApplyRecursiveMaterials(false);
-				FittedClusters.Clear();
-				FittedShadows.Clear();
-				FitToPlayfield();
+			if (applySceneEffects) {
+				ApplyLightShadows();
+			}
+			var reflections = s.ScreenSpaceReflections || rtReflections;
+			var globalIllumination = s.ScreenSpaceGlobalIllumination || rtGlobalIllumination;
+			var reflectionQuality = (VpeReflectionQuality)Mathf.Clamp(s.ReflectionQuality, 0, 2);
+			if (globalVolumes.Count == 0) {
+				// without a global volume we still enforce SSR/GI on existing local/managed components without adding
+				// baseline components to local profiles (which only apply inside their collider bounds)
+				ApplyNonGlobalReflectionAndGi(globalVolumes, localVolumes, reflections, rtReflections, reflectionQuality, globalIllumination, rtGlobalIllumination, applySceneEffects ? (int?)null : camMask);
+				if (applySceneEffects) {
+					// no global volume runs the recursive rendering, so no glass may stay flagged for it (it wouldn't draw)
+					ApplyRecursiveMaterials(false);
+					FittedClusters.Clear();
+					FittedShadows.Clear();
+					FitToPlayfield();
+				}
 				return;
 			}
-			var primary = PrimaryVolume(volumes);
+			var primary = PrimaryVolume(globalVolumes);
 			Logger.Info("Volumes the settings go to: {Volumes:l}; default profile {Default:l}, quality profile {Quality:l}",
-				string.Join("; ", volumes.ConvertAll(DescribeVolume)), DescribeProfile(VolumeManager.instance.globalDefaultProfile, true), DescribeProfile(VolumeManager.instance.qualityDefaultProfile, true));
+				string.Join("; ", globalVolumes.ConvertAll(DescribeVolume)), DescribeProfile(VolumeManager.instance.globalDefaultProfile, true), DescribeProfile(VolumeManager.instance.qualityDefaultProfile, true));
 
-			// a table's profile may lack the component a ray-traced effect runs on
+			// a table's profile may lack the component an enabled effect runs on
 			var primaryProfile = ProfileOf(primary);
-			if (tracing && !volumes.Exists(v => ProfileOf(v).Has<LightCluster>())) {
+			if (tracing && !globalVolumes.Exists(v => ProfileOf(v).Has<LightCluster>())) {
 				primaryProfile.Add<LightCluster>();
 			}
-			if (rtReflections && !volumes.Exists(v => ProfileOf(v).Has<ScreenSpaceReflection>())) {
+			// always ensure SSR exists so quality/transparent overrides and off states don't fall back to the default profile
+			if (!globalVolumes.Exists(v => ProfileOf(v).Has<ScreenSpaceReflection>())) {
 				primaryProfile.Add<ScreenSpaceReflection>();
 			}
-			if (rtGlobalIllumination && !volumes.Exists(v => ProfileOf(v).Has<GlobalIllumination>())) {
+			if (globalIllumination && !globalVolumes.Exists(v => ProfileOf(v).Has<GlobalIllumination>())) {
 				primaryProfile.Add<GlobalIllumination>();
 			}
-			if (recursive && !volumes.Exists(v => ProfileOf(v).Has<RecursiveRendering>())) {
+			if (recursive && !globalVolumes.Exists(v => ProfileOf(v).Has<RecursiveRendering>())) {
 				primaryProfile.Add<RecursiveRendering>();
 			}
 
 			// HDRP's default profile blurs at half the frame time, so off needs a component that says so too
-			if (!volumes.Exists(v => ProfileOf(v).Has<MotionBlur>())) {
+			if (!globalVolumes.Exists(v => ProfileOf(v).Has<MotionBlur>())) {
 				primaryProfile.Add<MotionBlur>();
 			}
 			// The same goes for the other effects: where no volume has one, the default profile's applies, and
 			// an inactive component hands over to it as well. So an effect that's off needs a component that
 			// stays active and says so.
-			var reflections = s.ScreenSpaceReflections || rtReflections;
-			if (!reflections && !volumes.Exists(v => ProfileOf(v).Has<ScreenSpaceReflection>())) {
-				primaryProfile.Add<ScreenSpaceReflection>();
-			}
-			if (!s.AmbientOcclusion && !volumes.Exists(v => ProfileOf(v).Has<ScreenSpaceAmbientOcclusion>())) {
+			if (!s.AmbientOcclusion && !globalVolumes.Exists(v => ProfileOf(v).Has<ScreenSpaceAmbientOcclusion>())) {
 				primaryProfile.Add<ScreenSpaceAmbientOcclusion>();
 			}
-			if (!s.Bloom && !volumes.Exists(v => ProfileOf(v).Has<Bloom>())) {
+			if (!s.Bloom && !globalVolumes.Exists(v => ProfileOf(v).Has<Bloom>())) {
 				primaryProfile.Add<Bloom>();
 			}
 			// one cascade that ends behind the table, instead of the default profile's four over 150 m
-			if (!volumes.Exists(v => ProfileOf(v).Has<HDShadowSettings>())) {
+			if (!globalVolumes.Exists(v => ProfileOf(v).Has<HDShadowSettings>())) {
 				primaryProfile.Add<HDShadowSettings>();
 			}
-			var reflectionQuality = (VpeReflectionQuality)Mathf.Clamp(s.ReflectionQuality, 0, 2);
 
-			FittedClusters.Clear();
-			FittedShadows.Clear();
-			foreach (var volume in volumes) {
+			if (applySceneEffects) {
+				FittedClusters.Clear();
+				FittedShadows.Clear();
+			}
+			foreach (var volume in globalVolumes) {
 				var profile = ProfileOf(volume);
 				if (profile.TryGet<HDShadowSettings>(out var shadows)) {
 					shadows.active = true;
 					shadows.cascadeShadowSplitCount.Override(1);
 					shadows.maxShadowDistance.Override(DefaultShadowDistance);
-					FittedShadows.Add(shadows);
+					if (applySceneEffects) {
+						FittedShadows.Add(shadows);
+					}
 				}
 				if (profile.TryGet<MotionBlur>(out var motionBlur)) {
 					motionBlur.active = true;
 					motionBlur.intensity.Override(MotionBlurIntensity(s.MotionBlur));
 				}
-				if (tracing && profile.TryGet<LightCluster>(out var cluster)) {
+				if (applySceneEffects && tracing && profile.TryGet<LightCluster>(out var cluster)) {
 					FittedClusters.Add(cluster);
 				}
 				if (profile.TryGet<ScreenSpaceReflection>(out var ssr)) {
-					ssr.active = true;
-					ssr.enabled.Override(reflections);
-					ssr.tracing.Override(rtReflections ? RayCastingMode.RayTracing : RayCastingMode.RayMarching);
-					if (!reflections) {
-						// transparent surfaces trace on their own switch
-						Force(ssr, ssr.enabledTransparent, false);
-					} else if (reflectionQuality == VpeReflectionQuality.High || rtReflections) {
-						Release(ssr.enabledTransparent);
-						Release(ssr.quality);
-					} else {
-						// fewer steps per ray, and no second trace for what shows through glass and plastics
-						Force(ssr, ssr.enabledTransparent, false);
-						Force(ssr, ssr.quality, (int)reflectionQuality);
-					}
+					ManagedVolumes.Add(volume);
+					ApplyScreenSpaceReflection(ssr, reflections, rtReflections, reflectionQuality, activate: true);
 				}
 				if (profile.TryGet<ScreenSpaceAmbientOcclusion>(out var ao)) {
 					ao.active = true;
@@ -840,11 +850,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					}
 				}
 				if (profile.TryGet<GlobalIllumination>(out var gi)) {
-					var on = s.ScreenSpaceGlobalIllumination || rtGlobalIllumination;
-					gi.active = on;
-					// the component does nothing until its own switch is on, and profiles can have it off
-					gi.enable.Override(on);
-					gi.tracing.Override(rtGlobalIllumination ? RayCastingMode.RayTracing : RayCastingMode.RayMarching);
+					ManagedVolumes.Add(volume);
+					ApplyGlobalIllumination(gi, globalIllumination, rtGlobalIllumination, activate: true);
 				}
 				if (profile.TryGet<RecursiveRendering>(out var rr)) {
 					rr.active = recursive;
@@ -853,15 +860,96 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					rr.layerMask.Override(~0);
 				}
 			}
-			ApplyRecursiveMaterials(recursive);
-			if (!tracing) {
-				FittedClusters.Clear();
+			ApplyNonGlobalReflectionAndGi(globalVolumes, localVolumes, reflections, rtReflections, reflectionQuality, globalIllumination, rtGlobalIllumination, applySceneEffects ? (int?)null : camMask);
+			if (applySceneEffects) {
+				ApplyRecursiveMaterials(recursive);
+				if (!tracing) {
+					FittedClusters.Clear();
+				}
+				FitToPlayfield();
 			}
-			FitToPlayfield();
 			Logger.Info("Ray tracing {State} (GPU support: {Gpu}, pipeline asset: {Asset}, volumes: {Volumes}); shadows {Shadows}, reflections {Reflections}, GI {Gi}, recursive {Recursive}.",
 				rayTracing ? "available" : "unavailable", SystemInfo.supportsRayTracing,
 				GraphicsSettings.currentRenderPipeline != null ? GraphicsSettings.currentRenderPipeline.name : "none",
-				string.Join(", ", volumes.ConvertAll(v => v.name)), _rayTracedShadows, rtReflections, rtGlobalIllumination, recursive);
+				string.Join(", ", globalVolumes.ConvertAll(v => v.name)), _rayTracedShadows, rtReflections, rtGlobalIllumination, recursive);
+		}
+
+		private static void ApplyScreenSpaceReflection(ScreenSpaceReflection ssr, bool reflections, bool rtReflections, VpeReflectionQuality reflectionQuality, bool activate)
+		{
+			if (activate) {
+				ssr.active = true;
+			}
+			ssr.enabled.Override(reflections);
+			ssr.tracing.Override(rtReflections ? RayCastingMode.RayTracing : RayCastingMode.RayMarching);
+			if (!reflections) {
+				// transparent surfaces trace on their own switch
+				Force(ssr, ssr.enabledTransparent, false);
+				Release(ssr.quality);
+			} else if (reflectionQuality == VpeReflectionQuality.High || rtReflections) {
+				Release(ssr.enabledTransparent);
+				Release(ssr.quality);
+			} else {
+				// fewer steps per ray via HDRP's scalable quality tier (16/32), and no second trace for transparents
+				Force(ssr, ssr.enabledTransparent, false);
+				Force(ssr, ssr.quality, (int)reflectionQuality);
+			}
+		}
+
+		private static void ApplyGlobalIllumination(GlobalIllumination gi, bool globalIllumination, bool rtGlobalIllumination, bool activate)
+		{
+			if (activate) {
+				gi.active = true;
+			}
+			// the component does nothing until its own switch is on, and profiles can have it off
+			gi.enable.Override(globalIllumination);
+			gi.tracing.Override(rtGlobalIllumination ? RayCastingMode.RayTracing : RayCastingMode.RayMarching);
+			if (globalIllumination) {
+				// half-resolution SSGI avoids the 4x raymarch cost of full-res fallback or authored volumes
+				// (including when RTGI falls back to screen-space GI without a valid acceleration structure)
+				Force(gi, gi.fullResolutionSS, false);
+			} else {
+				Release(gi.fullResolutionSS);
+			}
+		}
+
+		private static void ApplyNonGlobalReflectionAndGi(List<Volume> globalVolumes, List<Volume> localVolumes, bool reflections, bool rtReflections, VpeReflectionQuality reflectionQuality, bool globalIllumination, bool rtGlobalIllumination, int? managedLayerMaskFilter)
+		{
+			if (localVolumes.Count == 0 && ManagedVolumes.Count == 0) {
+				return;
+			}
+			var handled = new HashSet<Volume>(globalVolumes);
+			foreach (var volume in localVolumes) {
+				if (handled.Add(volume) && TryApplyExistingReflectionAndGi(volume, reflections, rtReflections, reflectionQuality, globalIllumination, rtGlobalIllumination)) {
+					ManagedVolumes.Add(volume);
+				}
+			}
+			foreach (var volume in ManagedVolumes) {
+				if (volume == null || !handled.Add(volume)) {
+					continue;
+				}
+				if (managedLayerMaskFilter is { } mask && (mask & (1 << volume.gameObject.layer)) == 0) {
+					continue;
+				}
+				TryApplyExistingReflectionAndGi(volume, reflections, rtReflections, reflectionQuality, globalIllumination, rtGlobalIllumination);
+			}
+		}
+
+		private static bool TryApplyExistingReflectionAndGi(Volume volume, bool reflections, bool rtReflections, VpeReflectionQuality reflectionQuality, bool globalIllumination, bool rtGlobalIllumination)
+		{
+			var existingProfile = volume.HasInstantiatedProfile() ? volume.profile : volume.sharedProfile;
+			if (existingProfile == null || (!existingProfile.Has<ScreenSpaceReflection>() && !existingProfile.Has<GlobalIllumination>())) {
+				return false;
+			}
+			var profile = ProfileOf(volume);
+			// Preserve authored active state on local/non-active volumes so inactive components never start contributing unrelated overrides
+			var activate = volume.isGlobal;
+			if (profile.TryGet<ScreenSpaceReflection>(out var ssr)) {
+				ApplyScreenSpaceReflection(ssr, reflections, rtReflections, reflectionQuality, activate);
+			}
+			if (profile.TryGet<GlobalIllumination>(out var gi)) {
+				ApplyGlobalIllumination(gi, globalIllumination, rtGlobalIllumination, activate);
+			}
+			return true;
 		}
 
 		// HDRP's ray tracing light cluster is a fixed 64x32x64 grid around the camera, as wide as the LightCluster
@@ -1071,11 +1159,20 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// Profiles we instantiated (Volume.profile clones the shared one on first access), so they and their
 		// components can be destroyed once their volume is gone; nothing unloads them otherwise.
 		private static readonly Dictionary<Volume, VolumeProfile> OwnedProfiles = new Dictionary<Volume, VolumeProfile>();
+		// Volumes whose SSR/GI components have been updated, so temporarily disabled or zero-weight volumes
+		// still receive off/restore transitions instead of re-enabling stale overrides later.
+		private static readonly HashSet<Volume> ManagedVolumes = new HashSet<Volume>();
 
 		private static VolumeProfile ProfileOf(Volume volume)
 		{
 			if (OwnedProfiles.TryGetValue(volume, out var owned)) {
-				return owned;
+				if (volume.HasInstantiatedProfile() && ReferenceEquals(volume.profile, owned)) {
+					return owned;
+				}
+				// the volume's profile was replaced; release our detached clone before following the new one
+				DestroyProfile(owned);
+				OwnedProfiles.Remove(volume);
+				ForgetOrphanedOriginals();
 			}
 			if (volume.HasInstantiatedProfile()) {
 				return volume.profile; // someone else's clone
@@ -1089,14 +1186,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			var orphaned = new List<Volume>();
 			foreach (var entry in OwnedProfiles) {
-				if (entry.Key == null) {
+				if (entry.Key == null || !entry.Key.HasInstantiatedProfile() || !ReferenceEquals(entry.Key.profile, entry.Value)) {
 					orphaned.Add(entry.Key);
-					if (entry.Value != null) {
-						foreach (var component in entry.Value.components) {
-							Object.Destroy(component);
-						}
-						Object.Destroy(entry.Value);
-					}
+					DestroyProfile(entry.Value);
 				}
 			}
 			foreach (var volume in orphaned) {
@@ -1104,15 +1196,63 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
+		private static void DestroyProfile(VolumeProfile profile)
+		{
+			if (profile == null) {
+				return;
+			}
+			foreach (var component in profile.components) {
+				DestroyObject(component);
+			}
+			DestroyObject(profile);
+		}
+
+		private static void DestroyObject(Object obj)
+		{
+			if (obj == null) {
+				return;
+			}
+			if (Application.isPlaying) {
+				Object.Destroy(obj);
+			} else {
+				Object.DestroyImmediate(obj);
+			}
+		}
+
+		internal static void CleanupOrphanedState()
+		{
+			ReleaseOrphanedProfiles();
+			ForgetOrphanedOriginals();
+		}
+
+		private static int VolumeLayerMaskOf(Camera cam)
+			=> cam != null && cam.TryGetComponent<HDAdditionalCameraData>(out var hd) ? (int)hd.volumeLayerMask : ~0;
+
 		// The active global volumes with a profile.
 		// Only the volumes the camera sees: a zero-weight one, or one on a layer the camera leaves out, would
 		// otherwise count as already having an effect and keep it from being added where it shows.
 		private static List<Volume> FindGlobalVolumes(Camera cam)
 		{
-			var mask = cam != null && cam.TryGetComponent<HDAdditionalCameraData>(out var hd) ? (int)hd.volumeLayerMask : ~0;
+			var mask = VolumeLayerMaskOf(cam);
 			var result = new List<Volume>();
 			foreach (var v in Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude)) {
 				if (v.isGlobal && v.enabled && v.gameObject.activeInHierarchy && v.weight > 0f && (mask & (1 << v.gameObject.layer)) != 0
+					&& !HdrpEnvironmentApplier.Owns(v)
+					&& (v.sharedProfile != null || v.HasInstantiatedProfile())) {
+					result.Add(v);
+				}
+			}
+			return result;
+		}
+
+		// Local volumes on the camera's volume layers with a profile (including ones that start disabled or at
+		// zero weight, so fading or enabling them later cannot bypass SSR/GI overrides).
+		private static List<Volume> FindLocalVolumes(Camera cam)
+		{
+			var mask = VolumeLayerMaskOf(cam);
+			var result = new List<Volume>();
+			foreach (var v in Object.FindObjectsByType<Volume>(FindObjectsInactive.Include)) {
+				if (!v.isGlobal && (mask & (1 << v.gameObject.layer)) != 0
 					&& !HdrpEnvironmentApplier.Owns(v)
 					&& (v.sharedProfile != null || v.HasInstantiatedProfile())) {
 					result.Add(v);

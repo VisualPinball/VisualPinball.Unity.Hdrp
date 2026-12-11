@@ -295,10 +295,10 @@ MonoBehaviour:
     m_Value: 4
   m_MinSmoothness:
     m_OverrideState: 1
-    m_Value: 0.085
+    m_Value: 0.35
   m_SmoothnessFadeStart:
     m_OverrideState: 1
-    m_Value: 0.75
+    m_Value: 0.55
   reflectSky:
     m_OverrideState: 1
     m_Value: 1
