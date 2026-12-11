@@ -1,0 +1,27 @@
+{
+	"name": "VisualPinball.Engine.Unity.Hdrp.Tests",
+	"rootNamespace": "VisualPinball.Engine.Unity.Hdrp.Tests",
+	"references": [
+		"VisualPinball.Unity",
+		"VisualPinball.Engine.Unity.Hdrp",
+		"Unity.RenderPipelines.Core.Runtime",
+		"Unity.RenderPipelines.HighDefinition.Runtime",
+		"UnityEngine.TestRunner",
+		"UnityEditor.TestRunner"
+	],
+	"includePlatforms": [
+		"Editor"
+	],
+	"excludePlatforms": [],
+	"allowUnsafeCode": false,
+	"overrideReferences": true,
+	"precompiledReferences": [
+		"nunit.framework.dll"
+	],
+	"autoReferenced": false,
+	"defineConstraints": [
+		"UNITY_INCLUDE_TESTS"
+	],
+	"versionDefines": [],
+	"noEngineReferences": false
+}
