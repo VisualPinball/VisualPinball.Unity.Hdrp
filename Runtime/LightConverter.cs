@@ -17,6 +17,7 @@
 // ReSharper disable UnusedType.Global
 // ReSharper disable CheckNamespace
 
+using System.Runtime.CompilerServices;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering.HighDefinition;
@@ -28,13 +29,55 @@ namespace VisualPinball.Engine.Unity.Hdrp
 {
 	public class LightConverter : ILightConverter
 	{
+		private sealed class LightHandle
+		{
+			public Light Light;
+			public HDAdditionalLightData Data;
+		}
+
+		private readonly ConditionalWeakTable<Light, HDAdditionalLightData> _hdLightCache = new();
+
+		private HDAdditionalLightData GetHdLight(Light light)
+		{
+			if (light == null) {
+				return null;
+			}
+			if (_hdLightCache.TryGetValue(light, out var cached) && cached != null) {
+				return cached;
+			}
+			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			if (hdLight != null) {
+				_hdLightCache.AddOrUpdate(light, hdLight);
+			}
+			return hdLight;
+		}
+
+		private HDAdditionalLightData ResolveHdLight(Light light, ref object handle)
+		{
+			if (light == null) {
+				handle = null;
+				return null;
+			}
+			if (handle is LightHandle cached && ReferenceEquals(cached.Light, light)) {
+				if (cached.Data != null) {
+					return cached.Data;
+				}
+				cached.Data = GetHdLight(light);
+				return cached.Data;
+			}
+			var hdLight = GetHdLight(light);
+			handle = hdLight != null ? new LightHandle { Light = light, Data = hdLight } : null;
+			return hdLight;
+		}
+
 		public void UpdateLight(Light light, LightData data, bool isInsert)
 		{
 			// retrieve hdrp light
-			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			var hdLight = GetHdLight(light);
 			if (hdLight == null) {
 				hdLight = light.gameObject.AddComponent<HDAdditionalLightData>();
 				HDAdditionalLightData.InitDefaultHDAdditionalLightData(hdLight);
+				_hdLightCache.AddOrUpdate(light, hdLight);
 			}
 
 			// color and position
@@ -55,14 +98,23 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void SetColor(Light light, Color color)
 		{
-			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			var hdLight = GetHdLight(light);
 			if (hdLight != null) {
 				hdLight.color = color;
 			}
 		}
+
+		public void SetColor(Light light, Color color, ref object handle)
+		{
+			var hdLight = ResolveHdLight(light, ref handle);
+			if (hdLight != null) {
+				hdLight.color = color;
+			}
+		}
+
 		public void CaptureShadowSettings(Light light, ref HdrpLightSourcePackable data)
 		{
-			var hd = light.GetComponent<HDAdditionalLightData>();
+			var hd = GetHdLight(light);
 			data.ShadowUpdateMode = (int)hd.shadowUpdateMode;
 			data.ShadowResolutionLevel = hd.shadowResolution.level;
 			data.ShadowResolutionOverride = hd.shadowResolution.@override;
@@ -79,7 +131,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void RestoreShadowSettings(Light light, HdrpLightSourcePackable data)
 		{
-			var hd = light.GetComponent<HDAdditionalLightData>();
+			var hd = GetHdLight(light);
 			var updateMode = (ShadowUpdateMode)data.ShadowUpdateMode;
 			HdrpShadowCache.SetAuthoredSettings(hd, updateMode != ShadowUpdateMode.EveryFrame
 				|| data.AlwaysDrawDynamicShadows || data.UpdateUponLightMovement || !data.RenderShadowOnPlacement);
@@ -99,19 +151,21 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void SetShadow(Light light, bool enabled, bool isDynamic, float nearPlane = 0.01f)
 		{
-			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			var hdLight = GetHdLight(light);
 			if (hdLight != null) {
 				hdLight.EnableShadows(enabled);
 				hdLight.SetShadowNearPlane(nearPlane);
 				hdLight.SetShadowUpdateMode(isDynamic ? ShadowUpdateMode.EveryFrame : ShadowUpdateMode.OnEnable);
 			}
 		}
+
 		public void InsertSpill(Light light)
 		{
-			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			var hdLight = GetHdLight(light);
 			if (hdLight == null) {
 				hdLight = light.gameObject.AddComponent<HDAdditionalLightData>();
 				HDAdditionalLightData.InitDefaultHDAdditionalLightData(hdLight);
+				_hdLightCache.AddOrUpdate(light, hdLight);
 			}
 			light.type = LightType.Spot;
 			light.bounceIntensity = 0f;
@@ -128,7 +182,15 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void SetRange(Light light, float range)
 		{
-			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			var hdLight = GetHdLight(light);
+			if (hdLight != null) {
+				hdLight.range = range;
+			}
+		}
+
+		public void SetRange(Light light, float range, ref object handle)
+		{
+			var hdLight = ResolveHdLight(light, ref handle);
 			if (hdLight != null) {
 				hdLight.range = range;
 			}
@@ -137,11 +199,19 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		public void SetIntensity(Light light, float intensityLumen)
 		{
 			light.intensity = intensityLumen;
-			light.lightUnit = UnityEngine.Rendering.LightUnit.Lumen;
+			if (light.lightUnit != UnityEngine.Rendering.LightUnit.Lumen) {
+				light.lightUnit = UnityEngine.Rendering.LightUnit.Lumen;
+			}
 		}
+
+		public void SetIntensity(Light light, float intensityLumen, ref object handle)
+		{
+			SetIntensity(light, intensityLumen);
+		}
+
 		public void SetTemperature(Light light, float temperature)
 		{
-			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			var hdLight = GetHdLight(light);
 			if (hdLight != null) {
 				hdLight.SetColor(light.color, temperature);
 			}
@@ -156,7 +226,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void PyramidAngle(Light light, float angle, float aspectRatio)
 		{
-			var hdLight = light.GetComponent<HDAdditionalLightData>();
+			var hdLight = GetHdLight(light);
 			if (hdLight != null) {
 //				hdLight.spotLightShape = SpotLightShape.Pyramid;
 				light.spotAngle = angle;
