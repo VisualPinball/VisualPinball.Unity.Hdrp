@@ -218,15 +218,6 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			propBlock.SetColor(EmissiveColorHDR, color.gamma);
 		}
 
-		public void SetEmissiveColor(Material target, Color color)
-		{
-			if (target && target.HasProperty(EmissiveColorHDR)) {
-				// Use SetVector so Unity does not apply an extra gamma-to-linear conversion;
-				// this matches SetEmissiveColor(MaterialPropertyBlock, color) which passes color.gamma.
-				target.SetVector(EmissiveColorHDR, (Vector4)color);
-			}
-		}
-
 		public Color? GetEmissiveColor(Material material)
 		{
 			return material.GetColor(EmissiveColorHDR);
@@ -242,17 +233,6 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			var hdr = ldr * intensity;
 			// https://issuetracker.unity3d.com/issues/hdrp-setting-emission-property-emissivecolor-via-material-and-via-material-property-block-leads-to-different-results
 			propBlock.SetColor(EmissiveColorHDR, hdr.gamma);
-		}
-
-		public void SetEmissiveIntensity(Material source, Material target, float intensity)
-		{
-			if (!source || !target || !source.HasProperty(EmissiveColorLDR) || !target.HasProperty(EmissiveColorHDR)) {
-				return;
-			}
-
-			var ldr = source.GetColor(EmissiveColorLDR);
-			// Use SetVector so the GPU receives the exact same linear HDR values as the MPB path above.
-			target.SetVector(EmissiveColorHDR, (Vector4)(ldr * intensity));
 		}
 
 		public float GetEmissiveIntensity(Material material)
