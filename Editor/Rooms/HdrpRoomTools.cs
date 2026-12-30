@@ -251,7 +251,9 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				}
 			}
 			var textureBytes = textures.Sum(t => UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(t));
-			Over(findings, "MB of textures", textureBytes >> 20, budget.TextureBytes >> 20);
+			var environment = root.GetComponent<RoomEnvironmentComponent>();
+			var backdropBytes = environment ? BackdropBytes(environment) : 0;
+			Over(findings, "MB of textures", (textureBytes + backdropBytes) >> 20, budget.TextureBytes >> 20);
 			if (textureBytes > RuntimeRoomReader.MaxTextureBytes) {
 				findings.Add(new Finding(Severity.Error, $"{textureBytes >> 20} MB of textures; a player loads at most {RuntimeRoomReader.MaxTextureBytes >> 20} MB."));
 			}
@@ -296,9 +298,11 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				}
 			}
 
-			var environment = root.GetComponent<RoomEnvironmentComponent>();
 			if (environment && environment.Sky == RoomSkyMode.SpotCapture && SpotProbe(room) == null) {
 				findings.Add(new Finding(Severity.Error, "The sky is the spot capture, but no baked reflection probe is near the primary spot. Add one there and bake."));
+			}
+			if (environment && environment.Backdrop && BackdropProblem(environment) is { } backdropProblem) {
+				findings.Add(new Finding(Severity.Warning, backdropProblem));
 			}
 			foreach (var probe in probes) {
 				if (!BakedTexture(probe)) {
@@ -310,7 +314,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			}
 
 			findings.Add(new Finding(Severity.Info, $"{triangles:N0} triangles, {textureBytes >> 20} MB of textures, {lights.Count} realtime lights, " +
-				$"{lightmaps.Length} lightmaps, {probes.Length} probes ({room.BudgetTier} budget)."));
+				$"{lightmaps.Length} lightmaps, {probes.Length} probes{(backdropBytes > 0 ? $", a backdrop of {backdropBytes >> 20} MB" : "")} ({room.BudgetTier} budget)."));
 			return findings;
 		}
 
@@ -519,6 +523,17 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 						break;
 				}
 				options.Environment.Sky = sky;
+				if (environment.Backdrop) {
+					var backdrop = new VpeRoomEnvironmentPayload.BackdropData {
+						Cubemap = "lighting/backdrop.dds",
+						IntensityEv = environment.BackdropIntensityEv,
+						// set up in the scene, like the scene's own sky: into the root's axes by its heading, so
+						// the picture isn't sampled again
+						Rotation = environment.BackdropRotation - root.transform.eulerAngles.y,
+					};
+					options.Environment.Backdrop = backdrop;
+					options.Lighting[backdrop.Cubemap] = ToBc6hCube(environment.Backdrop, (int)environment.BackdropSize, Quaternion.identity);
+				}
 				if (environment.Fog) {
 					options.Environment.Fog = new VpeRoomEnvironmentPayload.FogData {
 						Enabled = true,
@@ -542,6 +557,36 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			}
 			AddLightmaps(root, options);
 			return options;
+		}
+
+		// what the exported backdrop takes on the GPU: BC6H is a byte per texel, and its mips a third on top
+		private static long BackdropBytes(RoomEnvironmentComponent environment)
+		{
+			if (!environment.Backdrop) {
+				return 0;
+			}
+			long size = Mathf.Min(environment.Backdrop.width, (int)environment.BackdropSize);
+			return size * size * 6 * 4 / 3;
+		}
+
+		// import settings a backdrop suffers from
+		private static string BackdropProblem(RoomEnvironmentComponent environment)
+		{
+			var backdrop = environment.Backdrop;
+			var smaller = backdrop.width > (int)environment.BackdropSize;
+			if (smaller && backdrop.mipmapCount == 1) {
+				return $"The backdrop '{backdrop.name}' has no mipmaps, so its export works on all {backdrop.width} pixels per face, which takes a lot of memory. Turn on Generate Mipmaps in its import settings.";
+			}
+			if (AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(backdrop)) is TextureImporter importer) {
+				var settings = new TextureImporterSettings();
+				importer.ReadTextureSettings(settings);
+				// a glossy reflection's first mip is sharp, a diffuse one is blurred altogether
+				if (settings.cubemapConvolution == TextureImporterCubemapConvolution.Diffuse
+				    || smaller && settings.cubemapConvolution == TextureImporterCubemapConvolution.Specular) {
+					return $"The backdrop '{backdrop.name}' is imported for lighting, which blurs it. Set Convolution Type to None in its import settings.";
+				}
+			}
+			return null;
 		}
 
 		// The baked lightmaps the room's renderers use, renumbered from 0, and each renderer's place in them. The

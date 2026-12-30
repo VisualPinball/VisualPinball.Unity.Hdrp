@@ -23,8 +23,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 {
 	/// <summary>
 	/// Sets up a room's environment under HDRP: one volume of its own above every other one, with the room's sky
-	/// as an HDRI sky (HDRP derives the ambient light and the default reflections from it) and its fog. Giving it
-	/// back is switching that volume off.
+	/// as an HDRI sky (HDRP derives the ambient light and the default reflections from it) and its fog. A room with a
+	/// backdrop gets a <see cref="RoomBackdropSky"/> instead, which shows one and lights with the other. Giving the
+	/// environment back is switching that volume off.
 	/// </summary>
 	public sealed class HdrpRoomEnvironmentApplier : IVpeRoomEnvironmentApplier
 	{
@@ -37,6 +38,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private VolumeProfile _profile;
 		private VisualEnvironment _environment;
 		private HDRISky _sky;
+		private RoomBackdropSky _backdropSky;
 		private Fog _fog;
 
 		/// <summary>Whether a room's environment is in place, which then decides the sky alone.</summary>
@@ -81,18 +83,20 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			EnsureVolume();
 
-			_environment.skyType.Override((int)SkyType.HDRI);
+			var sky = frame.Sky;
+			var hasBackdrop = sky.Backdrop != null;
+			_environment.skyType.Override(hasBackdrop ? RoomBackdropSky.UniqueId : (int)SkyType.HDRI);
 			_environment.skyAmbientMode.Override(SkyAmbientMode.Dynamic);
 
-			var sky = frame.Sky;
-			_sky.hdriSky.Override(sky.Cubemap);
-			_sky.skyIntensityMode.Override(SkyIntensityMode.Exposure);
-			_sky.exposure.Override(sky.ExposureEv);
-			_sky.multiplier.Override(1f);
-			// HDRP turns its sky the other way round than a transform turns
-			_sky.rotation.Override(Mathf.Repeat(-sky.Rotation, 360f));
-			_sky.updateMode.Override(EnvironmentUpdateMode.OnChanged);
+			// the one that isn't used keeps no texture of a room
+			_sky.hdriSky.Override(hasBackdrop ? null : sky.Cubemap);
 			_sky.enableBackplate.Override(false);
+			SetSky(_sky, sky);
+			_backdropSky.lighting.Override(hasBackdrop ? sky.Cubemap : null);
+			_backdropSky.backdrop.Override(sky.Backdrop);
+			_backdropSky.backdropExposure.Override(sky.BackdropExposureEv);
+			_backdropSky.backdropRotation.Override(sky.BackdropRotation);
+			SetSky(_backdropSky, sky);
 
 			var fog = frame.Fog;
 			_fog.enabled.Override(fog.Enabled);
@@ -114,6 +118,16 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			HdrpEnvironmentApplier.RoomChanged();
 		}
 
+		private static void SetSky(SkySettings settings, in VpeRoomSky sky)
+		{
+			settings.skyIntensityMode.Override(SkyIntensityMode.Exposure);
+			settings.exposure.Override(sky.ExposureEv);
+			settings.multiplier.Override(1f);
+			// HDRP turns its sky the other way round than a transform turns
+			settings.rotation.Override(Mathf.Repeat(-sky.Rotation, 360f));
+			settings.updateMode.Override(EnvironmentUpdateMode.OnChanged);
+		}
+
 		public void Restore()
 		{
 			if (_volume == null || !_volume.enabled) {
@@ -123,6 +137,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			// nothing of the room stays referenced: the room's textures go with it
 			if (_sky != null) {
 				_sky.hdriSky.Override(null);
+			}
+			if (_backdropSky != null) {
+				_backdropSky.lighting.Override(null);
+				_backdropSky.backdrop.Override(null);
 			}
 			HdrpEnvironmentApplier.RoomChanged();
 		}
@@ -190,6 +208,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			_volume.profile = _profile;
 			_environment = _profile.Add<VisualEnvironment>();
 			_sky = _profile.Add<HDRISky>();
+			_backdropSky = _profile.Add<RoomBackdropSky>();
 			_fog = _profile.Add<Fog>();
 		}
 
@@ -204,6 +223,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (_sky != null) {
 				Destroy(_sky);
 			}
+			if (_backdropSky != null) {
+				Destroy(_backdropSky);
+			}
 			if (_fog != null) {
 				Destroy(_fog);
 			}
@@ -214,6 +236,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			_profile = null;
 			_environment = null;
 			_sky = null;
+			_backdropSky = null;
 			_fog = null;
 		}
 
