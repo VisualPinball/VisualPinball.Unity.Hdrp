@@ -39,7 +39,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private const string DecalTemplatePath = "Materials/VpeDecalTemplate";
 		private const string InsertHybridTemplatePath = "Materials/VpeInsertHybridTemplate";
 		private const string InsertCoverTemplatePath = "Materials/VpeInsertCoverTemplate";
-		private const string UnlitTemplatePath = "Materials/VpeUnlitTemplate";
+		internal const string UnlitTemplatePath = "Materials/VpeUnlitTemplate";
 		private const string MetalScratchedOverridePath = "Materials/VpeMeasured/MetalScratched";
 		private const string RubberDirtWhiteOverridePath = "Materials/VpeMeasured/RubberDirt White";
 		private const string DotMatrixDisplayOverridePath = "Materials/VpeMeasured/Dot Matrix Display (SRP)";

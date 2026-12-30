@@ -16,14 +16,19 @@
 
 // ReSharper disable CheckNamespace
 
+using GLTFast;
 using GLTFast.Materials;
+using GLTFast.Schema;
 using UnityEngine;
 using VisualPinball.Unity;
+using Material = UnityEngine.Material;
 
 namespace VisualPinball.Engine.Unity.Hdrp
 {
 	public sealed class HdrpGltfMaterialGenerator : HighDefinitionRPMaterialGenerator
 	{
+		private static readonly int UnlitColorMap = Shader.PropertyToID("_UnlitColorMap");
+
 		private static Shader _hdrpLit;
 
 		private static Shader HdrpLit
@@ -61,6 +66,40 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		protected override Shader GetMetallicShader(MetallicShaderFeatures features)
 		{
 			return HdrpLit ? HdrpLit : base.GetMetallicShader(features);
+		}
+
+		// gltFast's unlit shader graph isn't in player builds either, and there's no hook to replace it: without
+		// this, one unlit material can fail the whole import. The resolver takes the colour map from here, and a
+		// material it has no profile for stays as it is made here.
+		public override Material GenerateMaterial(MaterialBase gltfMaterial, IGltfReadable gltf, bool pointsSupport = false)
+		{
+			if (gltfMaterial.Extensions?.KHR_materials_unlit == null) {
+				return base.GenerateMaterial(gltfMaterial, gltf, pointsSupport);
+			}
+			var pbr = gltfMaterial.PbrMetallicRoughness;
+			var unlit = new VpeUnlitProfile {
+				SurfaceType = gltfMaterial.GetAlphaMode() switch {
+					MaterialBase.AlphaMode.Blend => VpeSurfaceTypes.Transparent,
+					MaterialBase.AlphaMode.Mask => VpeSurfaceTypes.AlphaTest,
+					_ => VpeSurfaceTypes.Opaque,
+				},
+				AlphaCutoff = gltfMaterial.alphaCutoff,
+				DoubleSided = gltfMaterial.doubleSided,
+			};
+			if (pbr != null) {
+				unlit.BaseColor.Color = pbr.BaseColor.gamma;
+			}
+			var template = UnityEngine.Resources.Load<Material>(VpeMaterialResolverBootstrap.UnlitTemplatePath);
+			var material = template ? HdrpMaterialResolver.BuildUnlit(template, gltfMaterial.name, unlit, null, null) : null;
+			if (!material) {
+				return base.GenerateMaterial(gltfMaterial, gltf, pointsSupport);
+			}
+			if (pbr != null) {
+				// its tiling and offset go onto the map; the stock shader has no rotation or UV channel
+				TrySetTexture(pbr.BaseColorTexture, material, gltf, UnlitColorMap, MaterialProperty.BaseColorTextureScaleTransform,
+					MaterialProperty.BaseColorTextureRotation, MaterialProperty.BaseColorTextureTexCoord);
+			}
+			return material;
 		}
 
 		protected override Material GenerateDefaultMaterial(bool pointsSupport = false)

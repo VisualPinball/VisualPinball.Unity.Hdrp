@@ -159,10 +159,12 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (_materialOverrides.TryGetValue(profile.Name ?? string.Empty, out var overrideTemplate) && overrideTemplate) {
 				return new Material(overrideTemplate) { name = profile.Name };
 			}
-			if (!_unlitTemplate) {
-				return null;
-			}
-			var material = new Material(_unlitTemplate) { name = profile.Name, enableInstancing = true };
+			return _unlitTemplate ? BuildUnlit(_unlitTemplate, profile.Name, unlit, textures, imported) : null;
+		}
+
+		internal static Material BuildUnlit(Material template, string name, VpeUnlitProfile unlit, IVpeTextureProvider textures, Material imported)
+		{
+			var material = new Material(template) { name = name, enableInstancing = true };
 			var baseColor = unlit.BaseColor ?? new VpeColorAndTexture();
 			SetColor(material, "_UnlitColor", baseColor.Color);
 			SetColor(material, "_Color", baseColor.Color);
@@ -1299,6 +1301,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			string[] aliases = vpeProperty switch {
 				"_BaseColorMap" => new[] {
 					"_BaseColorMap",
+					"_UnlitColorMap",
 					"_BaseMap",
 					"_MainTex",
 					"baseColorTexture",

@@ -504,7 +504,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static Hash128 XrViewHash(Camera cam)
 		{
 			var t = cam.transform;
-			_xrAnchor.Update(cam, t.position, t.rotation, EyeProjections(cam));
+			_xrAnchor.Update(cam, t.position, t.rotation, cam.projectionMatrix);
 			return _xrAnchor.Hash;
 		}
 
@@ -540,50 +540,31 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			var cam = VpeGraphics.TargetCamera;
 			if (cam != null && VpeGraphics.IsXrCamera(cam)) {
 				var t = cam.transform;
-				_xrAnchor.Rebase(cam, t.position, t.rotation, EyeProjections(cam));
+				_xrAnchor.Rebase(cam, t.position, t.rotation, cam.projectionMatrix);
 			}
-		}
-
-		// What the cascades are fitted to: the frustum culled for both eyes, which the eyes' projections make up
-		// (asymmetric and wider than the camera's own field of view), along with the clip planes.
-		private static XrProjection EyeProjections(Camera cam) => cam.stereoEnabled
-			? new XrProjection(cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Left), cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Right))
-			: new XrProjection(cam.projectionMatrix, cam.projectionMatrix);
-
-		internal readonly struct XrProjection : System.IEquatable<XrProjection>
-		{
-			public readonly Matrix4x4 Left;
-			public readonly Matrix4x4 Right;
-
-			public XrProjection(Matrix4x4 left, Matrix4x4 right)
-			{
-				Left = left;
-				Right = right;
-			}
-
-			public bool Equals(XrProjection other) => Left == other.Left && Right == other.Right;
 		}
 
 		/// <summary>
 		/// The pose a headset's cascade was last drawn for. The view counts as the same until the head moved or
-		/// turned a step away from it (no buckets, so jitter around an edge doesn't redraw), or the camera or the
-		/// eyes' projections changed.
+		/// turned a step away from it (no buckets, so jitter around an edge doesn't redraw), or the camera or its
+		/// projection changed. (The camera's own: the eyes' aren't set on it in a render pipeline, and Unity logs a
+		/// warning for every look at them.)
 		/// </summary>
 		internal struct XrViewAnchor
 		{
 			private Camera _camera;
 			private Vector3 _position;
 			private Quaternion _rotation;
-			private XrProjection _projection;
+			private Matrix4x4 _projection;
 			private int _generation;
 			private bool _set;
 
 			public Hash128 Hash { get; private set; }
 
 			/// <returns>Whether the view counts as a new one.</returns>
-			public bool Update(Camera camera, Vector3 position, Quaternion rotation, XrProjection projection)
+			public bool Update(Camera camera, Vector3 position, Quaternion rotation, Matrix4x4 projection)
 			{
-				if (_set && ReferenceEquals(camera, _camera) && projection.Equals(_projection)
+				if (_set && ReferenceEquals(camera, _camera) && projection == _projection
 				    && Vector3.Distance(position, _position) < XrPositionStep
 				    && Quaternion.Angle(rotation, _rotation) < XrAngleStep) {
 					return false;
@@ -597,7 +578,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 
 			/// <summary>Moves the anchor to where the cascade was just drawn, without counting a new view.</summary>
-			public void Rebase(Camera camera, Vector3 position, Quaternion rotation, XrProjection projection)
+			public void Rebase(Camera camera, Vector3 position, Quaternion rotation, Matrix4x4 projection)
 			{
 				_set = true;
 				_camera = camera;
