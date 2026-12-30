@@ -38,6 +38,14 @@ namespace VisualPinball.Engine.Unity.Hdrp
 	{
 		private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
+		// HDRP lists the lights of every tile of both eyes in one buffer (PerVoxelLightList in HDRenderPipeline.LightLoop):
+		// 128 layers of 64 entries for 32x32 pixels. A little less, as tiles at the edges are only partly covered.
+		internal static long MaxEyePixels(long maxBufferBytes)
+		{
+			const long bytesPerTile = 2 * 128 * 64 * sizeof(uint);
+			return maxBufferBytes > 0 ? maxBufferBytes / bytesPerTile * (32 * 32) / 100 * 97 : long.MaxValue;
+		}
+
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
 		private static void Register()
 		{
@@ -51,6 +59,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			RenderPipelineManager.beginContextRendering -= HoldFsr2OnEmptyOutputs;
 			RenderPipelineManager.beginContextRendering += HoldFsr2OnEmptyOutputs;
 			VpeGraphics.RenderScaleSource = RenderScale;
+			VpeVrGraphics.EyeBytesPerPixel = 230;
+			VpeVrGraphics.MaxEyePixels = MaxEyePixels(SystemInfo.maxGraphicsBufferSize);
 			VpeGraphics.BallReflectionsSupported = true;
 			VpeGraphics.MotionBlurSupported = true;
 			VpeGraphics.DepthOfFieldHandler = SetDepthOfField;
