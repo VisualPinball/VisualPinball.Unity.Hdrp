@@ -1398,14 +1398,14 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				byte[] inlineBytes = null;
 				string extension = null;
 				if (!string.IsNullOrEmpty(assetPath) && File.Exists(assetPath)) {
-					var sourceExtension = Path.GetExtension(assetPath);
-					if (string.Equals(sourceExtension, ".png", StringComparison.OrdinalIgnoreCase)) {
+					// by what is in the file: the editor also imports a TIFF named .png, a player can't read it
+					var sourceFormat = ImageFormatOf(assetPath);
+					if (sourceFormat == ".png") {
 						fileAssetPath = assetPath;
 						fileIsPng = true;
 						asset.MimeType = "image/png";
 						extension = ".png";
-					} else if (string.Equals(sourceExtension, ".jpg", StringComparison.OrdinalIgnoreCase)
-						|| string.Equals(sourceExtension, ".jpeg", StringComparison.OrdinalIgnoreCase)) {
+					} else if (sourceFormat == ".jpg") {
 						fileAssetPath = assetPath;
 						asset.MimeType = "image/jpeg";
 						extension = ".jpg";
@@ -1425,6 +1425,24 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 					? VpeTextureBlobSource.FromBytes(asset.FileName, inlineBytes)
 					: VpeTextureBlobSource.FromFile(asset.FileName, fileAssetPath, fileIsPng));
 				return asset;
+			}
+
+			// ".png" or ".jpg" by the file's first bytes, null for anything else, a file that can't be read included
+			private static string ImageFormatOf(string path)
+			{
+				var start = new byte[4];
+				try {
+					using var stream = File.OpenRead(path);
+					if (stream.Read(start, 0, start.Length) < start.Length) {
+						return null;
+					}
+				} catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+					return null;
+				}
+				if (start[0] == 0x89 && start[1] == 'P' && start[2] == 'N' && start[3] == 'G') {
+					return ".png";
+				}
+				return start[0] == 0xff && start[1] == 0xd8 && start[2] == 0xff ? ".jpg" : null;
 			}
 
 			// Texture names are not unique across a table; two distinct textures sharing a name
