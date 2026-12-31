@@ -55,6 +55,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			VpeRoomEnvironment.Register(_instance);
 			VpeGraphics.TargetCameraChanged -= OnTargetCameraChanged;
 			VpeGraphics.TargetCameraChanged += OnTargetCameraChanged;
+			VpeRoomEnvironment.RoomPlaced -= HdrpShadowCache.RoomPlaced;
+			VpeRoomEnvironment.RoomPlaced += HdrpShadowCache.RoomPlaced;
 #if UNITY_EDITOR
 			UnityEditor.EditorApplication.playModeStateChanged -= OnEditorPlayModeChanged;
 			UnityEditor.EditorApplication.playModeStateChanged += OnEditorPlayModeChanged;

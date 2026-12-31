@@ -253,7 +253,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			// what the camera ends up with: the pipeline asset and the cabinet projection can rule the upscaler out too
 			ReleasePreviousCamera(cam);
 			var upscaling = ApplyCameraAntialiasing(cam);
-			ApplyVrRenderPath(cam);
+			ApplyVrRenderPath(cam, settings.AmbientOcclusion);
 			if (_vr) {
 				SetDepthOfField(false);
 			}
@@ -648,10 +648,12 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		}
 
 		// The camera whose render path a VR profile holds: forward with MSAA, or deferred with TAA. HDRP leaves out
-		// MSAA where the asset traces rays, renders water or only renders deferred, which the XR asset doesn't.
+		// MSAA where the asset traces rays, renders water or only renders deferred, which the XR asset doesn't. With MSAA,
+		// only the ambient occlusion uses the last frame: without it, the motion vectors would be drawn for both eyes, at
+		// every sample, and read by nothing.
 		private static HDAdditionalCameraData _vrPathCamera;
 
-		private static void ApplyVrRenderPath(Camera cam)
+		private static void ApplyVrRenderPath(Camera cam, bool ambientOcclusion)
 		{
 			HDAdditionalCameraData hd = null;
 			if (VpeVrGraphics.Active && cam != null) {
@@ -663,6 +665,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					return;
 				}
 				CameraFrameSettings.Enable(hd, FrameSettingsField.LitShaderMode);
+				CameraFrameSettings.Enable(hd, FrameSettingsField.MotionVectors);
 				CameraFrameSettings.HoldMsaa(hd, MSAAMode.None);
 				_vrPathCamera = hd;
 			}
@@ -672,6 +675,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			var samples = VpeVrGraphics.MsaaSamples;
 			// the lit shader mode's switch is on for deferred
 			CameraFrameSettings.Set(hd, FrameSettingsField.LitShaderMode, samples <= 1);
+			CameraFrameSettings.Set(hd, FrameSettingsField.MotionVectors, samples <= 1 || ambientOcclusion);
 			CameraFrameSettings.SetMsaa(hd, samples switch {
 				>= 8 => MSAAMode.MSAA8X,
 				>= 4 => MSAAMode.MSAA4X,
@@ -684,6 +688,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			if (!ReferenceEquals(_vrPathCamera, null)) {
 				CameraFrameSettings.ReleaseMsaa(_vrPathCamera);
+				CameraFrameSettings.Release(_vrPathCamera, FrameSettingsField.MotionVectors);
 				CameraFrameSettings.Release(_vrPathCamera, FrameSettingsField.LitShaderMode);
 			}
 			_vrPathCamera = null;

@@ -82,6 +82,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static readonly HashSet<HDAdditionalLightData> Unfitting = new();
 
 		private TableComponent _table;
+		// the room that came or was moved since the last scan
+		private Transform _placedRoom;
 		private int _framesToTablePoll;
 		private int _scanIndex = -1;
 		private int _framesToScan;
@@ -233,9 +235,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				return;
 			}
 			PollTable();
-			if (_view != (_view = ViewHash())) {
-				_request = true;
-			}
+			var viewChanged = _view != (_view = ViewHash());
 			Sweep();
 			CheckPlacement();
 			// HDRP redraws a light's map on its own when the light moves (updateUponLightMovement), for where the
@@ -243,7 +243,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (DirectionalMoved()) {
 				RebaseXrView();
 			}
-			if (_request) {
+			if (_request || viewChanged) {
+				// another view only changes the cascades: a spot's map holds everything the spot reaches
+				var all = _request;
 				_request = false;
 				// whatever asked for it, the cascade is drawn for where the headset is now
 				RebaseXrView();
@@ -251,7 +253,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				foreach (var light in _lights.Keys) {
 					if (light == null) {
 						_gone.Add(light);
-					} else {
+					} else if (all || light.TryGetComponent<Light>(out var source) && source.type == LightType.Directional) {
 						light.RequestShadowMapRendering();
 					}
 				}
@@ -309,14 +311,35 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (table != _table) {
 				_table = table;
 				_demoted.Clear();
-				_scanIndex = 0;
-				_framesToScan = ScanDelays[0];
+				ScanSoon();
 			}
+		}
+
+		/// <summary>
+		/// A room came or was moved: it stands still like the table, so its renderers are sorted, too. What moved with it
+		/// isn't a mover.
+		/// </summary>
+		internal static void RoomPlaced(Transform root)
+		{
+			if (_instance != null) {
+				_instance._placedRoom = root;
+				_instance.ScanSoon();
+			}
+		}
+
+		private void ScanSoon()
+		{
+			_scanIndex = 0;
+			_framesToScan = ScanDelays[0];
 		}
 
 		// Sorts the scene's renderers into static and dynamic shadow casters.
 		private void Scan()
 		{
+			if (_placedRoom != null) {
+				_demoted.RemoveWhere(t => t == null || t.IsChildOf(_placedRoom));
+				_placedRoom = null;
+			}
 			var dynamic = new HashSet<Renderer>();
 			var byType = new Dictionary<string, int>();
 			foreach (var behaviour in Object.FindObjectsByType<Behaviour>(FindObjectsInactive.Include)) {
@@ -363,14 +386,15 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Logger.Info("Shadow casters: {Static} static, {Dynamic} dynamic ({Movers:l}).", statics, dynamic.Count + _demoted.Count, string.Join(", ", movers));
 		}
 
-		// The balls, the flippers, what an animation component moves, what an animator drives, and the meshes
-		// that bend in place.
+		// The balls, the flippers, what an animation component moves, what an animator drives, the meshes that bend
+		// in place, and what a camera carries (the player's head in VR).
 		private static bool IsMover(Type type)
 		{
 			if (MoverTypes.TryGetValue(type, out var mover)) {
 				return mover;
 			}
 			mover = typeof(BallComponent).IsAssignableFrom(type)
+				|| typeof(Camera).IsAssignableFrom(type)
 				|| typeof(FlipperComponent).IsAssignableFrom(type)
 				|| typeof(Animator).IsAssignableFrom(type)
 				|| typeof(Animation).IsAssignableFrom(type)
