@@ -90,6 +90,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 			var saved = File.ReadAllText(RoomScene);
 			Assert.That(Assert.Catch(() => Export()).GetBaseException().Message, Does.Contain("no table spot"));
 			Assert.That(File.ReadAllText(RoomScene), Is.EqualTo(saved), "a failed export leaves the scene's file alone");
+			Assert.That(SceneManager.sceneCount, Is.EqualTo(1), "the room's scene is closed also then");
+			Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(_tableRoom.gameObject.scene));
 
 			MakeRoomScene(UnityEngine.Object.DestroyImmediate);
 			MakeTable();
@@ -100,7 +102,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 			Assert.That(Assert.Catch(() => Export()).GetBaseException().Message, Does.Contain("no-such-room.vpr"));
 
 			Assert.That(File.Exists(_package), Is.False);
-			Assert.That(SceneManager.sceneCount, Is.EqualTo(1), "the room's scene is closed also then");
+			Assert.That(SceneManager.sceneCount, Is.EqualTo(1));
 		}
 
 		private void MakeRoomScene(Action<RoomComponent> change = null)

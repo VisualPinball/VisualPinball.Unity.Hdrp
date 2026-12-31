@@ -260,6 +260,11 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				if (material.HasProperty("_NormalMapSpace") && material.GetFloat("_NormalMapSpace") > 0f && material.GetTexture("_NormalMapOS")) {
 					findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' has an object space normal map, which isn't exported. Use a tangent space one."));
 				}
+				if (material.HasProperty("_SurfaceType") && material.GetFloat("_SurfaceType") > 0.5f
+				    && material.HasProperty("_AlphaCutoffEnable") && material.GetFloat("_AlphaCutoffEnable") > 0.5f) {
+					findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' is transparent with alpha clipping, which isn't exported. " +
+						"What it cuts off can show in a player; make those parts fully transparent in its texture, or the material opaque."));
+				}
 				foreach (var name in material.GetTexturePropertyNames()) {
 					var texture = material.GetTexture(name);
 					if (texture) {

@@ -96,6 +96,22 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 			Assert.That(Finds("object space"), Is.True);
 		}
 
+		[TestCase("HDRP/Lit", "_BaseColorMap")]
+		[TestCase("HDRP/Unlit", "_UnlitColorMap")]
+		public void LostAlphaClippingIsTold(string shader, string property)
+		{
+			const string clipping = "transparent with alpha clipping";
+			var material = Wall(shader, property).sharedMaterial;
+			material.SetFloat("_AlphaCutoffEnable", 1f);
+			Assert.That(Finds(clipping), Is.False, "an opaque one keeps it");
+
+			material.SetFloat("_SurfaceType", 1f);
+			Assert.That(Finds(clipping), Is.True);
+
+			material.SetFloat("_AlphaCutoffEnable", 0f);
+			Assert.That(Finds(clipping), Is.False);
+		}
+
 		[Test]
 		public void OnlyTheLightmapsOfExportedRenderersCount()
 		{
