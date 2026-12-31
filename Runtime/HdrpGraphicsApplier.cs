@@ -22,6 +22,7 @@ using UnityEngine.Rendering;
 using UnityEngine.Rendering.HighDefinition;
 using VisualPinball.Unity;
 
+[assembly: InternalsVisibleTo("VisualPinball.Engine.Unity.Hdrp.Editor")]
 [assembly: InternalsVisibleTo("VisualPinball.Engine.Unity.Hdrp.Tests")]
 [assembly: InternalsVisibleTo("VisualPinball.Engine.Player.Hdrp.Tests")]
 

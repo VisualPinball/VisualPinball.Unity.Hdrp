@@ -55,6 +55,23 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		private bool Finds(string part) => HdrpRoomTools.Validate(_room).Any(f => f.Message.Contains(part));
 
 		[Test]
+		public void MaterialsThePlayerDrawsOtherwiseAreTold()
+		{
+			var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+			wall.transform.SetParent(_root.transform, false);
+			var material = new Material(Shader.Find("HDRP/Lit")) { name = "Rail" };
+			_materials.Add(material);
+			wall.GetComponent<MeshRenderer>().sharedMaterial = material;
+			Assert.That(Finds("'Rail'"), Is.False);
+
+			material.EnableKeyword("_ENABLE_GEOMETRIC_SPECULAR_AA");
+			Assert.That(Finds("'Rail' has Geometric Specular AA"), Is.True);
+
+			material.EnableKeyword("_MATERIAL_FEATURE_CLEAR_COAT");
+			Assert.That(Finds("_MATERIAL_FEATURE_CLEAR_COAT"), Is.True);
+		}
+
+		[Test]
 		public void OnlyTheLightmapsOfExportedRenderersCount()
 		{
 			LightmapSettings.lightmaps = new[] { new LightmapData { lightmapColor = _lightmap } };

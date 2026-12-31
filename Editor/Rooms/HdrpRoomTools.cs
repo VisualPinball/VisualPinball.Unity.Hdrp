@@ -243,6 +243,14 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 
 			var textures = new HashSet<Texture>();
 			foreach (var material in materials) {
+				var uncovered = HdrpRoomMaterials.Uncovered(material);
+				if (uncovered.Length > 0) {
+					findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' has shader features the player may not have been built with, " +
+						$"and may show without its baked light there: {string.Join(", ", uncovered)}."));
+				} else if (material.IsKeywordEnabled(HdrpRoomMaterials.SpecularAntiAliasing)) {
+					findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' has Geometric Specular AA, which a player leaves out in a room. " +
+						"Make it a little rougher if its highlights shimmer."));
+				}
 				foreach (var name in material.GetTexturePropertyNames()) {
 					var texture = material.GetTexture(name);
 					if (texture) {

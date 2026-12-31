@@ -27,7 +27,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 	/// backdrop gets a <see cref="RoomBackdropSky"/> instead, which shows one and lights with the other. Giving the
 	/// environment back is switching that volume off.
 	/// </summary>
-	public sealed class HdrpRoomEnvironmentApplier : IVpeRoomEnvironmentApplier
+	public sealed class HdrpRoomEnvironmentApplier : IVpeRoomEnvironmentApplier, IVpeRoomMaterialAdapter
 	{
 		// above the scene's, a table's, the HDRI switch's (900) and the sky intensity's (1000)
 		private const float VolumePriority = 5000f;
@@ -144,6 +144,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 			HdrpEnvironmentApplier.RoomChanged();
 		}
+
+		public void AdaptMaterial(Material material) => HdrpRoomMaterials.Adapt(material);
 
 		public ReflectionProbe AddReflectionProbe(Transform node, in VpeRoomReflectionProbe spec)
 		{
