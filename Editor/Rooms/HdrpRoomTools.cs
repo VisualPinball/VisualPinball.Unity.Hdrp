@@ -265,16 +265,17 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				findings.Add(new Finding(Severity.Warning, $"'{mixed.name}' is mixed; rooms know baked and realtime lights only, so it counts as realtime and lights everything twice."));
 			}
 
-			var lightmaps = LightmapSettings.lightmaps ?? Array.Empty<LightmapData>();
-			Over(findings, "lightmaps", lightmaps.Length, budget.Lightmaps);
-			if (lightmaps.Length > 0 && LightmapSettings.lightmapsMode == LightmapsMode.CombinedDirectional) {
+			// the scene can have others, of what isn't exported
+			var lightmaps = LightmappedRenderers(root).Select(r => r.Index).Distinct().Select(i => LightmapSettings.lightmaps[i]).ToList();
+			Over(findings, "lightmaps", lightmaps.Count, budget.Lightmaps);
+			if (lightmaps.Count > 0 && LightmapSettings.lightmapsMode == LightmapsMode.CombinedDirectional) {
 				findings.Add(new Finding(Severity.Warning, "The lightmaps are directional; a room carries their colour only (non-directional). Bake non-directional to see what the player shows."));
 			}
 			foreach (var map in lightmaps) {
-				if (map.lightmapColor && !IsHdrLightmap(map.lightmapColor)) {
+				if (!IsHdrLightmap(map.lightmapColor)) {
 					findings.Add(new Finding(Severity.Error, $"The lightmap '{map.lightmapColor.name}' is encoded (RGBM/dLDR). Set Lightmap Encoding to High Quality and bake again."));
 				}
-				if (map.lightmapColor && Mathf.Max(map.lightmapColor.width, map.lightmapColor.height) > 2048) {
+				if (Mathf.Max(map.lightmapColor.width, map.lightmapColor.height) > 2048) {
 					findings.Add(new Finding(Severity.Warning, $"The lightmap '{map.lightmapColor.name}' is {map.lightmapColor.width}x{map.lightmapColor.height}, larger than 2048."));
 				}
 			}
@@ -311,10 +312,13 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				if (ProbeProblem(probe) is { } problem) {
 					findings.Add(new Finding(Severity.Error, problem));
 				}
+				if (ProbeApproximation(probe) is { } approximation) {
+					findings.Add(new Finding(Severity.Warning, approximation));
+				}
 			}
 
 			findings.Add(new Finding(Severity.Info, $"{triangles:N0} triangles, {textureBytes >> 20} MB of textures, {lights.Count} realtime lights, " +
-				$"{lightmaps.Length} lightmaps, {probes.Length} probes{(backdropBytes > 0 ? $", a backdrop of {backdropBytes >> 20} MB" : "")} ({room.BudgetTier} budget)."));
+				$"{lightmaps.Count} lightmaps, {probes.Length} probes{(backdropBytes > 0 ? $", a backdrop of {backdropBytes >> 20} MB" : "")} ({room.BudgetTier} budget)."));
 			return findings;
 		}
 
@@ -499,30 +503,21 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			var options = new RoomExportOptions { Environment = new VpeRoomEnvironmentPayload() };
 			var environment = root.GetComponent<RoomEnvironmentComponent>();
 			if (environment) {
-				var sky = new VpeRoomEnvironmentPayload.SkyData { IntensityEv = environment.IntensityEv, Rotation = environment.Rotation };
-				switch (environment.Sky) {
-					case RoomSkyMode.Color:
-						sky.Kind = VpeRoomEnvironmentPayload.SkyKinds.Color;
-						sky.Color = ToPackable(environment.SkyColor);
-						break;
-					case RoomSkyMode.SpotCapture:
-						var probe = SpotProbe(room) ?? throw new InvalidOperationException("No baked reflection probe is near the primary spot for the sky.");
-						sky.Kind = VpeRoomEnvironmentPayload.SkyKinds.Cubemap;
-						sky.Cubemap = "lighting/sky.dds";
+				if (environment.Sky == RoomSkyMode.SpotCapture) {
+					var probe = SpotProbe(room) ?? throw new InvalidOperationException("No baked reflection probe is near the primary spot for the sky.");
+					var sky = new VpeRoomEnvironmentPayload.SkyData {
+						Kind = VpeRoomEnvironmentPayload.SkyKinds.Cubemap,
+						Cubemap = "lighting/sky.dds",
 						// the probe's texels are radiance already, divided by HDRP's range compression: the sky
 						// shines with them as they were captured
-						sky.IntensityEv = Mathf.Log(Mathf.Max(1e-4f, RangeCompression(probe)), 2f);
-						options.Lighting[sky.Cubemap] = ToBc6hCube(BakedTexture(probe), SkySize, ToRoom(root));
-						break;
-					default:
-						sky.Kind = VpeRoomEnvironmentPayload.SkyKinds.Gradient;
-						sky.Top = ToPackable(environment.Top);
-						sky.Horizon = ToPackable(environment.Horizon);
-						sky.Bottom = ToPackable(environment.Bottom);
-						sky.Sharpness = environment.Sharpness;
-						break;
+						IntensityEv = Mathf.Log(Mathf.Max(1e-4f, RangeCompression(probe)), 2f),
+						Rotation = environment.Rotation,
+					};
+					options.Lighting[sky.Cubemap] = ToBc6hCube(BakedTexture(probe), SkySize, ToRoom(root));
+					options.Environment.Sky = sky;
+				} else {
+					options.Environment.Sky = RoomExportOptions.AuthoredSky(environment);
 				}
-				options.Environment.Sky = sky;
 				if (environment.Backdrop) {
 					var backdrop = new VpeRoomEnvironmentPayload.BackdropData {
 						Cubemap = "lighting/backdrop.dds",
@@ -534,21 +529,16 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 					options.Environment.Backdrop = backdrop;
 					options.Lighting[backdrop.Cubemap] = ToBc6hCube(environment.Backdrop, (int)environment.BackdropSize, Quaternion.identity);
 				}
-				if (environment.Fog) {
-					options.Environment.Fog = new VpeRoomEnvironmentPayload.FogData {
-						Enabled = true,
-						Color = ToPackable(environment.FogColor),
-						Start = environment.FogStart,
-						End = environment.FogEnd,
-						Density = environment.FogDensity,
-					};
-				}
+				options.Environment.Fog = RoomExportOptions.AuthoredFog(environment);
 			}
 			var index = 0;
 			foreach (var probe in root.GetComponentsInChildren<ReflectionProbe>(false)) {
 				var texture = BakedTexture(probe);
 				if (!texture) {
 					throw new InvalidOperationException($"The reflection probe '{probe.name}' isn't baked.");
+				}
+				if (ProbeProblem(probe) is { } problem) {
+					throw new InvalidOperationException(problem);
 				}
 				var file = $"lighting/probe-{index++}.dds";
 				options.Lighting[file] = ToBc6hCube(texture, ProbeSize, ToRoom(root));
@@ -589,21 +579,29 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			return null;
 		}
 
+		// the exported renderers with a baked lightmap, and its index among the scene's
+		private static List<(MeshRenderer Renderer, int Index)> LightmappedRenderers(GameObject root)
+		{
+			var maps = LightmapSettings.lightmaps ?? Array.Empty<LightmapData>();
+			var renderers = new List<(MeshRenderer Renderer, int Index)>();
+			foreach (var renderer in root.GetComponentsInChildren<MeshRenderer>(false)) {
+				var index = renderer.lightmapIndex;
+				// one that is disabled or has no mesh isn't exported
+				if (renderer.enabled && renderer.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh && index >= 0 && index < maps.Length && maps[index].lightmapColor) {
+					renderers.Add((renderer, index));
+				}
+			}
+			return renderers;
+		}
+
 		// The baked lightmaps the room's renderers use, renumbered from 0, and each renderer's place in them. The
 		// meshes keep their second UV set through the glTF (TEXCOORD_1).
 		private static void AddLightmaps(GameObject root, RoomExportOptions options)
 		{
-			var maps = LightmapSettings.lightmaps ?? Array.Empty<LightmapData>();
+			var maps = LightmapSettings.lightmaps;
 			var used = new Dictionary<int, int>();
 			var renderers = new List<(Renderer Renderer, int Index)>();
-			foreach (var renderer in root.GetComponentsInChildren<MeshRenderer>(false)) {
-				if (!renderer.enabled) {
-					continue; // not exported
-				}
-				var index = renderer.lightmapIndex;
-				if (index < 0 || index >= maps.Length || !maps[index].lightmapColor) {
-					continue;
-				}
+			foreach (var (renderer, index) in LightmappedRenderers(root)) {
 				if (!used.TryGetValue(index, out var dense)) {
 					used[index] = dense = used.Count;
 				}
@@ -690,8 +688,6 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			}
 		}
 
-		private static PackableColor ToPackable(Color color) => new(color.r, color.g, color.b, color.a);
-
 		// The export drops the room root's own placement: what was baked in world axes goes into the root's.
 		private static Quaternion ToRoom(GameObject root) => Quaternion.Inverse(root.transform.rotation);
 
@@ -752,10 +748,30 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			if (hdrp.settings.proxySettings.capturePositionProxySpace.sqrMagnitude > 1e-6f) {
 				return $"The reflection probe '{probe.name}' captures away from its centre; rooms capture at the probe. Set its capture position to 0.";
 			}
+			if (hdrp.influenceVolume.shape != InfluenceShape.Box) {
+				return $"The reflection probe '{probe.name}' has a spherical influence; a room's probes are boxes. Set its shape to Box.";
+			}
 			if (hdrp.proxyVolume) {
 				return $"The reflection probe '{probe.name}' has a proxy volume; rooms project on the influence volume. Remove the proxy volume.";
 			}
 			return null;
+		}
+
+		// what of an HDRP probe the export carries only roughly
+		private static string ProbeApproximation(ReflectionProbe probe)
+		{
+			var hdrp = probe.GetComponent<HDAdditionalReflectionData>();
+			if (!hdrp) {
+				return null;
+			}
+			var influence = hdrp.influenceVolume;
+			var positive = influence.boxBlendDistancePositive;
+			var negative = influence.boxBlendDistanceNegative;
+			var smallest = Mathf.Min(Mathf.Min(positive.x, Mathf.Min(positive.y, positive.z)), Mathf.Min(negative.x, Mathf.Min(negative.y, negative.z)));
+			var largest = Mathf.Max(MaxComponent(positive), MaxComponent(negative));
+			return influence.shape == InfluenceShape.Box && largest - smallest > 1e-3f
+				? $"The reflection probe '{probe.name}' blends over {smallest:0.##} to {largest:0.##} m depending on the side; a room's probe has one distance, so it's exported with {largest:0.##} m."
+				: null;
 		}
 
 		private static Texture BakedTexture(ReflectionProbe probe)

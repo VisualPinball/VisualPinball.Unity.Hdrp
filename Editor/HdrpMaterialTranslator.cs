@@ -711,6 +711,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				InsertHybridShaderName => CreateTextureFreeClone(source),
 				InsertCoverShaderName => CreateTextureFreeClone(source),
 				HdrpLitShaderName => CreateTextureFreeClone(source),
+				HdrpUnlitShaderName => CreateTextureFreeClone(source),
 				HdrpDecalShaderName => CreateTextureFreeClone(source),
 				_ => IsVpeRubberMaterial(source) || IsVpeMetalMaterial(source) || IsVpeDmdMaterial(source)
 					|| IsHdrpFabricShader(shaderName)

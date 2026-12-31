@@ -4,6 +4,7 @@
 	"references": [
 		"VisualPinball.Unity",
 		"VisualPinball.Engine.Unity.Hdrp",
+		"VisualPinball.Engine.Unity.Hdrp.Editor",
 		"Unity.RenderPipelines.Core.Runtime",
 		"Unity.RenderPipelines.HighDefinition.Runtime",
 		"UnityEngine.TestRunner",
