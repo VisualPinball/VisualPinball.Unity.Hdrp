@@ -84,6 +84,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private TableComponent _table;
 		// the room that came or was moved since the last scan
 		private Transform _placedRoom;
+		// the room whose lights have the settings' shadows
+		private static Transform _litRoom;
+		// the frame a room with other lights came in: they're looked at after it, when those of the room before are gone
+		private int _roomLightsFrame = -1;
 		private int _framesToTablePoll;
 		private int _scanIndex = -1;
 		private int _framesToScan;
@@ -231,6 +235,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		private void LateUpdate()
 		{
+			if (_roomLightsFrame >= 0 && Time.frameCount > _roomLightsFrame) {
+				_roomLightsFrame = -1;
+				Refresh();
+			}
 			if (_lights.Count == 0) {
 				return;
 			}
@@ -259,6 +267,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				}
 				foreach (var light in _gone) {
 					_lights.Remove(light);
+					_sizes.Remove(light);
+					_placementChecks.Remove(light);
+					_lightPoses.Remove(light);
 				}
 			}
 		}
@@ -317,10 +328,21 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		/// <summary>
 		/// A room came or was moved: it stands still like the table, so its renderers are sorted, too. What moved with it
-		/// isn't a mover.
+		/// isn't a mover. A new room's lights get the shadows the graphics settings allow, and are cached like the others.
 		/// </summary>
 		internal static void RoomPlaced(Transform root)
 		{
+			if (root != null && root != _litRoom) {
+				_litRoom = root;
+				HdrpGraphicsApplier.ForgetDestroyedLights();
+				Unfitting.RemoveWhere(l => l == null);
+				foreach (var hd in root.GetComponentsInChildren<HDAdditionalLightData>(true)) {
+					HdrpGraphicsApplier.ApplyLightShadows(hd);
+				}
+				if (Application.isPlaying) {
+					Instance()._roomLightsFrame = Time.frameCount;
+				}
+			}
 			if (_instance != null) {
 				_instance._placedRoom = root;
 				_instance.ScanSoon();

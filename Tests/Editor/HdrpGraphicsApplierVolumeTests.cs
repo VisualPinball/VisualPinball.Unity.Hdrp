@@ -47,6 +47,37 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 	public sealed class HdrpLampShadowTests
 	{
 		[Test]
+		public void ANewRoomsLightsGetTheSettingsShadows()
+		{
+			const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+			var room = new GameObject("Room");
+			var lamp = new GameObject("Lamp").AddComponent<Light>();
+			lamp.transform.SetParent(room.transform, false);
+			lamp.type = LightType.Spot;
+			lamp.shadows = LightShadows.Soft;
+			var hd = lamp.gameObject.AddComponent<HDAdditionalLightData>();
+			hd.SetShadowResolutionOverride(true);
+			hd.SetShadowResolution(1024);
+			var setting = typeof(HdrpGraphicsApplier).GetField("_shadows", flags);
+			var kept = (System.Collections.IDictionary)typeof(HdrpGraphicsApplier).GetField("ShadowLights", flags).GetValue(null);
+			var before = setting.GetValue(null);
+			try {
+				setting.SetValue(null, VpeShadows.Low);
+				HdrpShadowCache.RoomPlaced(room.transform);
+				Assert.That(hd.shadowResolution.@override, Is.EqualTo(256));
+				Assert.That(lamp.shadows, Is.EqualTo(LightShadows.Soft));
+
+				setting.SetValue(null, VpeShadows.High);
+				HdrpGraphicsApplier.ApplyLightShadows(hd);
+				Assert.That(hd.shadowResolution.@override, Is.EqualTo(1024), "as the room has it");
+			} finally {
+				setting.SetValue(null, before);
+				kept.Remove(lamp);
+				Object.DestroyImmediate(room);
+			}
+		}
+
+		[Test]
 		public void TheShadowDistanceReachesALampBehindTheTable()
 		{
 			var lamp = new GameObject("Lamp").AddComponent<Light>();

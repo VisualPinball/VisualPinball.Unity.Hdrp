@@ -1304,7 +1304,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static bool _tracing;
 		private static readonly Dictionary<Light, (LightShadows Shadows, bool UseOverride, int Override, int Level)> ShadowLights = new();
 
-		private static void ApplyLightShadows()
+		internal static void ForgetDestroyedLights()
 		{
 			List<Light> gone = null;
 			foreach (var light in ShadowLights.Keys) {
@@ -1317,6 +1317,11 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					ShadowLights.Remove(light);
 				}
 			}
+		}
+
+		private static void ApplyLightShadows()
+		{
+			ForgetDestroyedLights();
 			foreach (var light in Object.FindObjectsByType<HDAdditionalLightData>(FindObjectsInactive.Include)) {
 				ApplyLightShadows(light);
 			}
