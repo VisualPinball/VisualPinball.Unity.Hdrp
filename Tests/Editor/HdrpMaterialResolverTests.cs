@@ -107,5 +107,26 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 			Assert.That(material.GetFloat("_VpeSpecularAAThreshold"), Is.EqualTo(expectedThreshold).Within(1e-5f));
 			Assert.That(template.GetFloat("_VpeSpecularAAThreshold"), Is.EqualTo(threshold).Within(1e-5f), "the shared template");
 		}
+
+		[Test]
+		public void AnUnlitMaterialNamedLikeATemplateStaysUnlit()
+		{
+			var lit = new Material(Shader.Find("HDRP/Lit"));
+			var unlit = new Material(Shader.Find("HDRP/Unlit"));
+			_made.Add(lit);
+			_made.Add(unlit);
+			var resolver = new HdrpMaterialResolver(lit, lit,
+				materialOverrides: new Dictionary<string, Material> { ["Metal"] = lit }, unlitTemplate: unlit);
+
+			var material = resolver.CreateMaterial(new VpeMaterialProfile {
+				Name = "Metal",
+				Type = VpeMaterialTypes.Unlit,
+				Unlit = new VpeUnlitProfile { BaseColor = new VpeColorAndTexture { Color = Color.green } }
+			}, null, null);
+			_made.Add(material);
+
+			Assert.That(material.shader, Is.EqualTo(unlit.shader));
+			Assert.That(material.GetColor("_UnlitColor"), Is.EqualTo(Color.green));
+		}
 	}
 }

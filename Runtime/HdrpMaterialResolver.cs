@@ -159,14 +159,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// shows as authored at any exposure, like URP's unlit.
 		private Material BuildUnlit(VpeMaterialProfile profile, IVpeTextureProvider textures, Material imported)
 		{
-			var unlit = profile.Unlit;
-			if (unlit == null) {
-				return null;
-			}
-			if (_materialOverrides.TryGetValue(profile.Name ?? string.Empty, out var overrideTemplate) && overrideTemplate) {
-				return new Material(overrideTemplate) { name = profile.Name };
-			}
-			return _unlitTemplate ? BuildUnlit(_unlitTemplate, profile.Name, unlit, textures, imported) : null;
+			return _unlitTemplate && profile.Unlit != null ? BuildUnlit(_unlitTemplate, profile.Name, profile.Unlit, textures, imported) : null;
 		}
 
 		internal static Material BuildUnlit(Material template, string name, VpeUnlitProfile unlit, IVpeTextureProvider textures, Material imported)
