@@ -72,6 +72,31 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		}
 
 		[Test]
+		public void LostFogAndObjectSpaceNormalsAreTold()
+		{
+			var material = Wall("HDRP/Lit", "_EmissiveColorMap").sharedMaterial;
+			HDMaterial.SetSurfaceType(material, true);
+			material.SetFloat("_EnableFogOnTransparent", 1f);
+			HDMaterial.ValidateMaterial(material);
+			Assert.That(Finds("the room's fog"), Is.False);
+			material.SetFloat("_EnableFogOnTransparent", 0f);
+			HDMaterial.ValidateMaterial(material);
+			Assert.That(Finds("the room's fog"), Is.True);
+			HDMaterial.SetAlphaClipping(material, true);
+			Assert.That(material.IsKeywordEnabled("_ALPHATEST_ON"), Is.True);
+			Assert.That(Finds("the room's fog"), Is.True, "the export drops the clipping");
+			HDMaterial.SetAlphaClipping(material, false);
+			material.SetTexture("_EmissiveColorMap", null);
+			HDMaterial.ValidateMaterial(material);
+			Assert.That(Finds("the room's fog"), Is.False, "the set without fog covers it");
+
+			material.SetTexture("_NormalMapOS", _lightmap);
+			Assert.That(Finds("object space"), Is.False, "not in use");
+			material.SetFloat("_NormalMapSpace", 1f);
+			Assert.That(Finds("object space"), Is.True);
+		}
+
+		[Test]
 		public void OnlyTheLightmapsOfExportedRenderersCount()
 		{
 			LightmapSettings.lightmaps = new[] { new LightmapData { lightmapColor = _lightmap } };
@@ -121,6 +146,33 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 				Assert.That(SpaceOf(payload.Profiles.Single(p => p.Unlit != null).Unlit.BaseColor.Texture), Is.EqualTo(VpeColorSpaces.SRgb));
 				Assert.That(SpaceOf(payload.Profiles.Single(p => p.Lit != null).Lit.MaskMap), Is.EqualTo(VpeColorSpaces.Linear));
 				Assert.That(payload.Textures.Length, Is.EqualTo(2));
+			}
+		}
+
+		[Test]
+		public void AnInsertsBakeKeepsItsOwnColourSpace()
+		{
+			var renderer = Wall("HDRP/Unlit", "_UnlitColorMap");
+			var bake = ScriptableObject.CreateInstance<InsertBakeData>();
+			try {
+				bake.NormalMap = _lightmap;
+				renderer.gameObject.AddComponent<InsertComponent>().SetBake(bake);
+				var capture = VpeMaterialTranslator.Capture(_root.transform, new[] { renderer }, t => t.name);
+				var textures = capture.Payload.Textures;
+				var baked = textures.Single(t => t.Id == capture.TextureIdsByTexture[_lightmap]);
+				Assert.That(baked.ColorSpace, Is.EqualTo(VpeColorSpaces.Linear));
+				Assert.That(baked.EditorOnly, Is.True);
+				var shown = textures.Single(t => t.Id == capture.Payload.Profiles.Single().Unlit.BaseColor.Texture.TextureId);
+				Assert.That(shown.ColorSpace, Is.EqualTo(VpeColorSpaces.SRgb));
+				Assert.That(shown.EditorOnly, Is.False);
+
+				renderer.sharedMaterial = Wall("HDRP/Lit", "_NormalMap").sharedMaterial;
+				capture = VpeMaterialTranslator.Capture(_root.transform, new[] { renderer }, t => t.name);
+				var worn = capture.Payload.Profiles.Single(p => p.Lit != null).Lit.NormalMap.TextureId;
+				Assert.That(capture.TextureIdsByTexture[_lightmap], Is.EqualTo(worn), "one is enough when both read it alike");
+				Assert.That(capture.Payload.Textures.Single(t => t.Id == worn).EditorOnly, Is.False);
+			} finally {
+				Object.DestroyImmediate(bake);
 			}
 		}
 

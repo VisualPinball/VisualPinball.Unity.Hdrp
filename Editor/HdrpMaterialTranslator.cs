@@ -1069,6 +1069,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			private readonly Dictionary<Texture2D, VpeTexture> _assetsByTexture = new();
 			// those a runtime material also reads in the other colour space, a second time in that one
 			private readonly Dictionary<Texture2D, VpeTexture> _assetsInOtherSpace = new();
+			// what the editor's own data refers to, in the colour space it reads it in
+			private readonly Dictionary<Texture2D, VpeTexture> _editorAssets = new();
 			private readonly HashSet<string> _usedIds = new(StringComparer.Ordinal);
 			private readonly HashSet<string> _usedFileNames = new(StringComparer.Ordinal);
 			// Deferred byte sources (file path or inline bytes) recorded during the main-thread walk;
@@ -1078,7 +1080,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 
 			public IReadOnlyList<VpeTextureBlobSource> BlobSources => _blobSources;
 			public IReadOnlyDictionary<Texture2D, string> TextureIdsByTexture =>
-				_assetsByTexture.ToDictionary(pair => pair.Key, pair => pair.Value.Id);
+				_assetsByTexture.ToDictionary(pair => pair.Key, pair => _editorAssets.GetValueOrDefault(pair.Key, pair.Value).Id);
 
 			// all but those a runtime material reads, in the colour space it reads them in
 			public void MarkEditorOnlyTextures(VpeTexture[] runtimeTextures)
@@ -1091,8 +1093,9 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			public string CaptureEditorTexture(Texture2D texture, string colorSpace, bool forceUncompressed = false)
 			{
 				if (!texture) { return null; }
-				// as a runtime material has it, if one does: the package needs no second one for the editor
-				var asset = _assetsByTexture.TryGetValue(texture, out var captured) ? captured : GetOrCaptureAsset(texture, colorSpace);
+				// the one a runtime material reads, unless it reads it in the other colour space
+				var asset = GetOrCaptureAsset(texture, colorSpace);
+				if (asset != null) { _editorAssets[texture] = asset; }
 				if (forceUncompressed) { RequireUncompressed(texture); }
 				return asset?.Id;
 			}

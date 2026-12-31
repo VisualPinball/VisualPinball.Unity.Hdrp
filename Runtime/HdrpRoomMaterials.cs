@@ -37,7 +37,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 	/// </remarks>
 	internal static class HdrpRoomMaterials
 	{
-		private const string ShaderName = "HDRP/Lit";
+		internal const string ShaderName = "HDRP/Lit";
 
 		private const string AlphaTest = "_ALPHATEST_ON";
 		private const string Transparent = "_SURFACE_TYPE_TRANSPARENT";
@@ -115,8 +115,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				return;
 			}
 			var transparent = material.IsKeywordEnabled(Transparent);
-			// the set without fog has no emissive map: a transparent material with one gets the room's fog either way
-			var emissive = !transparent || material.IsKeywordEnabled(Fog) || material.GetTexture(EmissiveColorMap);
+			var emissive = !transparent || material.IsKeywordEnabled(Fog) || GetsFogAnyway(material);
 
 			if (!material.GetTexture(MaskMap)) {
 				SetRange(material, "_MetallicRemap", material.GetFloat(Metallic));
@@ -134,7 +133,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				// its back faces stay culled. This leaves the normal alone should one show
 				material.SetVector(DoubleSidedConstants, new Vector4(1f, 1f, 1f, 0f));
 			}
-			material.shaderKeywords = Features(material.IsKeywordEnabled(AlphaTest), transparent, emissive);
+			material.shaderKeywords = Features(!transparent && material.IsKeywordEnabled(AlphaTest), transparent, emissive);
 		}
 
 		/// <summary>
@@ -146,13 +145,19 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (!material || !material.shader || material.shader.name != ShaderName) {
 				return System.Array.Empty<string>();
 			}
-			var transparent = material.IsKeywordEnabled(Transparent);
-			// no set is for a transparent material that's alpha tested as well
-			var features = Features(!transparent, transparent, true);
+			// alpha testing a transparent material as well is dropped, as the export does
+			var features = Features(true, material.IsKeywordEnabled(Transparent), true);
 			return material.enabledKeywords.Select(k => k.name)
 				.Where(k => !Dropped.Contains(k) && !features.Contains(k))
 				.ToArray();
 		}
+
+		/// <summary>
+		/// Whether a HDRP/Lit material the sets cover gets the room's fog although it has it off: a transparent one with
+		/// an emissive map, which the set without fog lacks.
+		/// </summary>
+		internal static bool GetsFogAnyway(Material material)
+			=> material.IsKeywordEnabled(Transparent) && !material.IsKeywordEnabled(Fog) && material.GetTexture(EmissiveColorMap);
 
 		private static void SetRange(Material material, string property, float value)
 		{

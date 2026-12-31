@@ -247,9 +247,18 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				if (uncovered.Length > 0) {
 					findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' has shader features the player may not have been built with, " +
 						$"and may show without its baked light there: {string.Join(", ", uncovered)}."));
-				} else if (material.IsKeywordEnabled(HdrpRoomMaterials.SpecularAntiAliasing)) {
-					findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' has Geometric Specular AA, which a player leaves out in a room. " +
-						"Make it a little rougher if its highlights shimmer."));
+				} else if (material.shader.name == HdrpRoomMaterials.ShaderName) {
+					if (material.IsKeywordEnabled(HdrpRoomMaterials.SpecularAntiAliasing)) {
+						findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' has Geometric Specular AA, which a player leaves out in a room. " +
+							"Make it a little rougher if its highlights shimmer."));
+					}
+					if (HdrpRoomMaterials.GetsFogAnyway(material)) {
+						findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' is transparent, with an emission map and without fog. " +
+							"A player shows it with the room's fog."));
+					}
+				}
+				if (material.HasProperty("_NormalMapSpace") && material.GetFloat("_NormalMapSpace") > 0f && material.GetTexture("_NormalMapOS")) {
+					findings.Add(new Finding(Severity.Warning, $"The material '{material.name}' has an object space normal map, which isn't exported. Use a tangent space one."));
 				}
 				foreach (var name in material.GetTexturePropertyNames()) {
 					var texture = material.GetTexture(name);
