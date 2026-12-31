@@ -136,6 +136,44 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		}
 
 		[Test]
+		public void ASpotFarFromTheCentreOfItsProbeStillHasASky()
+		{
+			const string noSky = "no baked reflection probe covers the primary spot";
+			_room.gameObject.AddComponent<RoomEnvironmentComponent>().Sky = RoomSkyMode.SpotCapture;
+			var spot = new GameObject("Spot");
+			spot.transform.SetParent(_root.transform, false);
+			spot.AddComponent<RoomTableSpotComponent>();
+			var baked = new Cubemap(4, TextureFormat.RGBAHalf, false);
+			try {
+				var go = new GameObject("Corridor");
+				go.transform.SetParent(_root.transform, false);
+				go.transform.SetPositionAndRotation(new Vector3(0f, 1.35f, 0f), Quaternion.Euler(0f, 90f, 0f));
+				go.AddComponent<ReflectionProbe>();
+				if (!go.TryGetComponent<HDAdditionalReflectionData>(out var probe)) {
+					probe = go.AddComponent<HDAdditionalReflectionData>();
+				}
+				probe.mode = ProbeSettings.Mode.Baked;
+				probe.influenceVolume.shape = InfluenceShape.Box;
+				probe.influenceVolume.boxSize = new Vector3(3f, 2.8f, 15f);
+				probe.bakedTexture = baked;
+
+				// along the turned box, near its end
+				spot.transform.position = new Vector3(6f, 0f, 0f);
+				Assert.That(Finds(noSky), Is.False);
+				probe.mode = ProbeSettings.Mode.Realtime;
+				Assert.That(Finds(noSky), Is.True, "the bake of a probe that is realtime now is outdated");
+				Assert.That(Finds("'Corridor' isn't baked"), Is.True);
+				probe.mode = ProbeSettings.Mode.Baked;
+
+				// as far from the centre, but beside the box
+				spot.transform.position = new Vector3(0f, 0f, 6f);
+				Assert.That(Finds(noSky), Is.True);
+			} finally {
+				Object.DestroyImmediate(baked);
+			}
+		}
+
+		[Test]
 		public void ATextureKeepsTheColourSpaceOfEachUse()
 		{
 			var unlit = Wall("HDRP/Unlit", "_UnlitColorMap");

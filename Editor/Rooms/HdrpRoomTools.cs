@@ -305,7 +305,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				findings.Add(new Finding(Severity.Info, $"{transparent} transparent materials: keep them few, they cost the most in a headset."));
 			}
 
-			foreach (var volume in Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude)) {
+			// a table's scene can be open beside the room's
+			foreach (var volume in Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude).Where(v => v.gameObject.scene == root.scene)) {
 				var profile = volume.HasInstantiatedProfile() ? volume.profile : volume.sharedProfile;
 				if (profile && profile.TryGet<Exposure>(out var exposure) && exposure.active
 					&& ((exposure.mode.overrideState || exposure.fixedExposure.overrideState)
@@ -317,7 +318,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			}
 
 			if (environment && environment.Sky == RoomSkyMode.SpotCapture && SpotProbe(room) == null) {
-				findings.Add(new Finding(Severity.Error, "The sky is the spot capture, but no baked reflection probe is near the primary spot. Add one there and bake."));
+				findings.Add(new Finding(Severity.Error, "The sky is the spot capture, but no baked reflection probe covers the primary spot or is near it. Add one there and bake."));
 			}
 			if (environment && environment.Backdrop && BackdropProblem(environment) is { } backdropProblem) {
 				findings.Add(new Finding(Severity.Warning, backdropProblem));
@@ -513,6 +514,21 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 
 		private const string RoomFileExtension = ".vpr";
 
+		/// <summary>The <see cref="ExportOptions"/> of a room that is valid, with its warnings in the console.</summary>
+		/// <exception cref="InvalidOperationException">The room has errors.</exception>
+		public static RoomExportOptions CheckedExportOptions(RoomComponent room)
+		{
+			var findings = Validate(room);
+			var errors = findings.Where(f => f.Severity == Severity.Error).Select(f => f.Message).ToArray();
+			if (errors.Length > 0) {
+				throw new InvalidOperationException($"The VR room '{room.Title}' can't be exported:\n{string.Join("\n", errors)}");
+			}
+			foreach (var finding in findings.Where(f => f.Severity == Severity.Warning)) {
+				Debug.LogWarning($"VR room '{room.Title}': {finding.Message}");
+			}
+			return ExportOptions(room);
+		}
+
 		/// <summary>The environment and generated lighting of the room's export, from its environment component and baked probes.</summary>
 		public static RoomExportOptions ExportOptions(RoomComponent room)
 		{
@@ -521,7 +537,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			var environment = root.GetComponent<RoomEnvironmentComponent>();
 			if (environment) {
 				if (environment.Sky == RoomSkyMode.SpotCapture) {
-					var probe = SpotProbe(room) ?? throw new InvalidOperationException("No baked reflection probe is near the primary spot for the sky.");
+					var probe = SpotProbe(room) ?? throw new InvalidOperationException("No baked reflection probe covers the primary spot or is near it, so there is no sky.");
 					var sky = new VpeRoomEnvironmentPayload.SkyData {
 						Kind = VpeRoomEnvironmentPayload.SkyKinds.Cubemap,
 						Cubemap = "lighting/sky.dds",
@@ -798,10 +814,15 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 		private static Texture BakedTexture(ReflectionProbe probe)
 		{
 			var hdrp = probe.GetComponent<HDAdditionalReflectionData>();
+			if (hdrp && hdrp.mode != ProbeSettings.Mode.Baked) {
+				// HDRP keeps the last bake of a probe that isn't baked anymore
+				return null;
+			}
 			return hdrp && hdrp.bakedTexture ? hdrp.bakedTexture : probe.bakedTexture;
 		}
 
-		// the baked probe the primary spot's capture is: the one nearest to a seated head above the spot, within 3 m
+		// the baked probe the primary spot's capture is: the one whose influence a head at the spot is in, however far its
+		// centre is (a corridor has one long box), or else the nearest one within 3 m
 		private static ReflectionProbe SpotProbe(RoomComponent room)
 		{
 			var spot = room.GetComponentsInChildren<RoomTableSpotComponent>(false).FirstOrDefault(s => s.Primary);
@@ -811,8 +832,26 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			var head = spot.transform.TransformPoint(new Vector3(0f, 1.2f, -0.5f));
 			return Probes(room.gameObject)
 				.Where(p => BakedTexture(p))
-				.OrderBy(p => (p.transform.position - head).sqrMagnitude)
-				.FirstOrDefault(p => (p.transform.position - head).magnitude < 3f);
+				.Select(p => (Probe: p, Covers: Covers(p, head), Distance: (p.transform.position - head).magnitude))
+				.Where(p => p.Covers || p.Distance < 3f)
+				.OrderByDescending(p => p.Covers)
+				.ThenBy(p => p.Distance)
+				.Select(p => p.Probe)
+				.FirstOrDefault();
+		}
+
+		private static bool Covers(ReflectionProbe probe, Vector3 position)
+		{
+			var hdrp = probe.GetComponent<HDAdditionalReflectionData>();
+			if (!hdrp) {
+				return probe.bounds.Contains(position);
+			}
+			// HDRP's influence turns with the probe and is in metres, whatever the probe's scale
+			var influence = hdrp.influenceVolume;
+			var local = Quaternion.Inverse(probe.transform.rotation) * (position - probe.transform.position);
+			return influence.shape == InfluenceShape.Box
+				? new Bounds(Vector3.zero, influence.boxSize).Contains(local)
+				: local.magnitude <= influence.sphereRadius;
 		}
 
 		/// <summary>
