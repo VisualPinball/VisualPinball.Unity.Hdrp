@@ -109,6 +109,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			_volume.enabled = true;
 		}
 
+		private const int SpotShadowResolution = 2048;
+
 		public void ConfigureLight(Light light, in VpeEnvironmentLight spec)
 		{
 			var hdLight = light.GetComponent<HDAdditionalLightData>();
@@ -127,6 +129,15 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				light.range = spec.Range;
 				// a studio light is a wide source: its shadows and highlights are soft
 				light.shapeRadius = 0.15f;
+				if (spec.Shadows) {
+					// the table's main light then, whose shadows show most; the pipeline asset may allow less
+					hdLight.SetShadowResolutionOverride(true);
+					hdLight.SetShadowResolution(SpotShadowResolution);
+				}
+				if (spec.ShadowNearPlane > 0f) {
+					hdLight.shadowNearPlane = spec.ShadowNearPlane;
+				}
+				HdrpGraphicsApplier.KeepShadowsOf(light, spec.Shadows);
 			} else if (spec.AngularDiameter > 0f) {
 				hdLight.angularDiameter = spec.AngularDiameter;
 			}

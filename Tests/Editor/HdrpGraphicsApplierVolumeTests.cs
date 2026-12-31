@@ -43,6 +43,36 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		}
 	}
 
+	public sealed class HdrpLampShadowTests
+	{
+		[Test]
+		public void TheShadowDistanceReachesALampBehindTheTable()
+		{
+			var lamp = new GameObject("Lamp").AddComponent<Light>();
+			try {
+				lamp.transform.position = new Vector3(0f, 0f, 3.6f);
+				var spec = new VpeEnvironmentLight { Intensity = 1000f, Color = Color.white, SpotAngle = 60f, InnerSpotPercent = 50f, Range = 6f, Shadows = true, ShadowNearPlane = 1.2f };
+				var applier = new HdrpEnvironmentApplier();
+				applier.ConfigureLight(lamp, spec);
+				Assert.That(lamp.GetComponent<HDAdditionalLightData>().shadowNearPlane, Is.EqualTo(1.2f).Within(1e-4f));
+				Assert.That(lamp.shadows, Is.Not.EqualTo(LightShadows.None));
+				// HDRP fades them over the last tenth
+				Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero) * 0.9f, Is.GreaterThanOrEqualTo(3.599f));
+
+				lamp.enabled = false;
+				Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero, "one that's off needs none");
+				lamp.enabled = true;
+
+				spec.Shadows = false;
+				applier.ConfigureLight(lamp, spec);
+				Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero, "nor one without shadows");
+			} finally {
+				Object.DestroyImmediate(lamp.gameObject);
+			}
+			Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero);
+		}
+	}
+
 	public sealed class HdrpGraphicsApplierVolumeTests
 	{
 		private const int TestVolumeLayer = 31;

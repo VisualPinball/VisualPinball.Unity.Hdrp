@@ -1258,7 +1258,34 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					(i & 4) == 0 ? 0f : playfield.GlassHeight));
 				distance = Mathf.Max(distance, Vector3.Distance(corner, cameraPosition));
 			}
+			distance = Mathf.Max(distance, LampShadowDistance(cameraPosition));
 			return Mathf.Clamp(distance + ShadowDistanceMargin, 1f, 50f);
+		}
+
+		// HDRP fades a spot's shadows out over the last tenth of the maximum shadow distance, by how far the
+		// camera is from the spot and not from what it lights: a spot behind the backbox would lose them.
+		private const float ShadowFadeStart = 0.9f;
+		private static readonly List<Light> ShadowLamps = new List<Light>();
+
+		/// <summary>Whether the shadow distance reaches this spot, so its shadows stay wherever the camera is.</summary>
+		internal static void KeepShadowsOf(Light spot, bool keep)
+		{
+			ShadowLamps.RemoveAll(lamp => lamp == null || lamp == spot);
+			if (keep) {
+				ShadowLamps.Add(spot);
+			}
+		}
+
+		/// <summary>How far shadows must reach for the lamps that are on to keep theirs, 0 without any.</summary>
+		internal static float LampShadowDistance(Vector3 cameraPosition)
+		{
+			var distance = 0f;
+			foreach (var lamp in ShadowLamps) {
+				if (lamp != null && lamp.isActiveAndEnabled && lamp.type == LightType.Spot) {
+					distance = Mathf.Max(distance, Vector3.Distance(lamp.transform.position, cameraPosition) / ShadowFadeStart);
+				}
+			}
+			return distance;
 		}
 
 		// The lights around the table (the room's and the studio setups') are the only ones that cast shadows:
