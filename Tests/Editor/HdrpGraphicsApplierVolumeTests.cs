@@ -44,6 +44,35 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		}
 	}
 
+	public sealed class HdrpHeadsetVolumeTests
+	{
+		[Test]
+		public void ItGoesWithThePlaySession()
+		{
+			const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+			var type = typeof(HdrpGraphicsApplier);
+			var vr = type.GetField("_vr", flags);
+			var before = vr.GetValue(null);
+			var left = new HashSet<Volume>(Resources.FindObjectsOfTypeAll<Volume>());
+			var camera = new GameObject("Camera").AddComponent<Camera>();
+			try {
+				vr.SetValue(null, true);
+				type.GetMethod("ApplyVrVolume", flags).Invoke(null, new object[] { camera, false });
+				var volume = (Volume)type.GetField("_vrVolume", flags).GetValue(null);
+				Assert.That(volume != null && !left.Contains(volume), Is.True);
+				var profile = volume.sharedProfile;
+				var components = profile.components.ToArray();
+				type.GetMethod("OnBeforeAssemblyReload", flags).Invoke(null, null);
+				Assert.That(volume == null && profile == null && components.Length > 0, Is.True);
+				Assert.That(System.Array.TrueForAll(components, c => c == null), Is.True);
+			} finally {
+				vr.SetValue(null, before);
+				type.GetMethod("DestroyVrVolume", flags).Invoke(null, new object[] { true });
+				Object.DestroyImmediate(camera.gameObject);
+			}
+		}
+	}
+
 	public sealed class HdrpLampShadowTests
 	{
 		[Test]

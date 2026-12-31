@@ -86,7 +86,25 @@ namespace VisualPinball.Engine.Unity.Hdrp
 #if ENABLE_NVIDIA && ENABLE_NVIDIA_MODULE
 			ApplyDlssPresets();
 #endif
+#if UNITY_EDITOR
+			UnityEditor.EditorApplication.playModeStateChanged -= OnEditorPlayModeChanged;
+			UnityEditor.EditorApplication.playModeStateChanged += OnEditorPlayModeChanged;
+			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= OnBeforeAssemblyReload;
+			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += OnBeforeAssemblyReload;
+#endif
 		}
+
+#if UNITY_EDITOR
+		private static void OnEditorPlayModeChanged(UnityEditor.PlayModeStateChange state)
+		{
+			if (state == UnityEditor.PlayModeStateChange.ExitingPlayMode) {
+				OnBeforeAssemblyReload();
+			}
+		}
+
+		// The headset's volume is hidden and not saved: it would outlive this class, which knows it.
+		private static void OnBeforeAssemblyReload() => DestroyVrVolume(immediately: true);
+#endif
 
 		// What the camera's volume stack and frame settings come to, which is what HDRP renders with. The
 		// stack is the one HDRP updated for the camera's last frame.
@@ -628,7 +646,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
-		private static void DestroyVrVolume()
+		private static void DestroyVrVolume(bool immediately = false)
 		{
 			if (ReferenceEquals(_vrVolume, null)) {
 				return;
@@ -636,12 +654,20 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (_vrVolume != null) {
 				var profile = _vrVolume.sharedProfile;
 				var go = _vrVolume.gameObject;
-				if (Application.isPlaying) {
+				// the profile doesn't take its components along
+				var components = profile != null ? profile.components.ToArray() : System.Array.Empty<VolumeComponent>();
+				if (Application.isPlaying && !immediately) {
 					Object.Destroy(go);
 					Object.Destroy(profile);
+					foreach (var component in components) {
+						Object.Destroy(component);
+					}
 				} else {
 					Object.DestroyImmediate(go);
 					Object.DestroyImmediate(profile);
+					foreach (var component in components) {
+						Object.DestroyImmediate(component);
+					}
 				}
 			}
 			_vrVolume = null;
