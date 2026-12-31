@@ -15,6 +15,7 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System.Collections.Generic;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -49,7 +50,11 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		public void TheShadowDistanceReachesALampBehindTheTable()
 		{
 			var lamp = new GameObject("Lamp").AddComponent<Light>();
+			// what the last session in the editor chose may leave out shadows
+			var setting = typeof(HdrpGraphicsApplier).GetField("_shadows", BindingFlags.Static | BindingFlags.NonPublic);
+			var before = setting.GetValue(null);
 			try {
+				setting.SetValue(null, VpeShadows.High);
 				lamp.transform.position = new Vector3(0f, 0f, 3.6f);
 				var spec = new VpeEnvironmentLight { Intensity = 1000f, Color = Color.white, SpotAngle = 60f, InnerSpotPercent = 50f, Range = 6f, Shadows = true, ShadowNearPlane = 1.2f };
 				var applier = new HdrpEnvironmentApplier();
@@ -67,6 +72,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 				applier.ConfigureLight(lamp, spec);
 				Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero, "nor one without shadows");
 			} finally {
+				setting.SetValue(null, before);
 				Object.DestroyImmediate(lamp.gameObject);
 			}
 			Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero);

@@ -102,7 +102,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 
 			// Bake assets can refer to a material or texture that is no longer worn by the
 			// renderer. Keep those dependencies available to the editor-only insert sidecar.
-			var runtimeTextures = new HashSet<Texture2D>(ctx.CapturedTextures);
+			var runtimeTextures = ctx.BuildTextureAssets();
 			var exportedRenderers = new HashSet<Renderer>(rendererList);
 			if (tableRoot) {
 				foreach (var insert in tableRoot.GetComponentsInChildren<InsertComponent>(true)) {
@@ -667,7 +667,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 					// the side channel, as the lit profiles: a player's unlit material doesn't depend on
 					// glTFast keeping its own unlit graph
 					Texture = ctx.CaptureSideChannelTextureRef(material, "_UnlitColorMap", VpeColorSpaces.SRgb)
-						?? ctx.CaptureSideChannelTextureRef(material, "_BaseColorMap", VpeColorSpaces.SRgb),
+						// a material keeps what its last shader had there
+						?? (material.HasProperty("_BaseColorMap") ? ctx.CaptureSideChannelTextureRef(material, "_BaseColorMap", VpeColorSpaces.SRgb) : null),
 				},
 				SurfaceType = HdrpSurfaceTypeToString(
 					SafeGetFloat(material, "_SurfaceType", 0f),
@@ -1066,6 +1067,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 		private sealed class CaptureContext
 		{
 			private readonly Dictionary<Texture2D, VpeTexture> _assetsByTexture = new();
+			// those a runtime material also reads in the other colour space, a second time in that one
+			private readonly Dictionary<Texture2D, VpeTexture> _assetsInOtherSpace = new();
 			private readonly HashSet<string> _usedIds = new(StringComparer.Ordinal);
 			private readonly HashSet<string> _usedFileNames = new(StringComparer.Ordinal);
 			// Deferred byte sources (file path or inline bytes) recorded during the main-thread walk;
@@ -1074,40 +1077,39 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			private readonly Dictionary<string, UnsupportedShaderUsage> _unsupportedShaders = new(StringComparer.Ordinal);
 
 			public IReadOnlyList<VpeTextureBlobSource> BlobSources => _blobSources;
-			public IEnumerable<Texture2D> CapturedTextures => _assetsByTexture.Keys;
 			public IReadOnlyDictionary<Texture2D, string> TextureIdsByTexture =>
 				_assetsByTexture.ToDictionary(pair => pair.Key, pair => pair.Value.Id);
 
-			public void MarkEditorOnlyTextures(HashSet<Texture2D> runtimeTextures)
+			// all but those a runtime material reads, in the colour space it reads them in
+			public void MarkEditorOnlyTextures(VpeTexture[] runtimeTextures)
 			{
-				foreach (var pair in _assetsByTexture) {
-					pair.Value.EditorOnly = !runtimeTextures.Contains(pair.Key);
+				foreach (var asset in BuildTextureAssets()) {
+					asset.EditorOnly = Array.IndexOf(runtimeTextures, asset) < 0;
 				}
 			}
 
 			public string CaptureEditorTexture(Texture2D texture, string colorSpace, bool forceUncompressed = false)
 			{
 				if (!texture) { return null; }
-				var asset = GetOrCaptureAsset(texture, colorSpace);
+				// as a runtime material has it, if one does: the package needs no second one for the editor
+				var asset = _assetsByTexture.TryGetValue(texture, out var captured) ? captured : GetOrCaptureAsset(texture, colorSpace);
 				if (forceUncompressed) { RequireUncompressed(texture); }
 				return asset?.Id;
 			}
 
 			public VpeTexture[] BuildTextureAssets()
-			{
-				var assets = new VpeTexture[_assetsByTexture.Count];
-				var i = 0;
-				foreach (var asset in _assetsByTexture.Values) {
-					assets[i++] = asset;
-				}
-				return assets;
-			}
+				=> _assetsByTexture.Values.Concat(_assetsInOtherSpace.Values).ToArray();
 
 			public void RequireUncompressed(Texture2D texture)
 			{
-				if (texture && _assetsByTexture.TryGetValue(texture, out var asset)) {
-					asset.RuntimeCompress = false;
-					asset.ForceUncompressed = true;
+				if (!texture) {
+					return;
+				}
+				foreach (var assets in new[] { _assetsByTexture, _assetsInOtherSpace }) {
+					if (assets.TryGetValue(texture, out var asset)) {
+						asset.RuntimeCompress = false;
+						asset.ForceUncompressed = true;
+					}
 				}
 			}
 
@@ -1348,13 +1350,13 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 
 			private VpeTexture GetOrCaptureAsset(Texture2D texture, string colorSpace)
 			{
-				if (_assetsByTexture.TryGetValue(texture, out var existing)) {
-					return existing;
-				}
-
 				var requestedColorSpace = string.Equals(colorSpace, VpeColorSpaces.Linear, StringComparison.OrdinalIgnoreCase)
 					? VpeColorSpaces.Linear
 					: VpeColorSpaces.SRgb;
+				if (_assetsByTexture.TryGetValue(texture, out var existing)
+					&& (existing.ColorSpace == requestedColorSpace || _assetsInOtherSpace.TryGetValue(texture, out existing))) {
+					return existing;
+				}
 				var linear = requestedColorSpace == VpeColorSpaces.Linear;
 
 				var id = BuildId(texture);
@@ -1421,7 +1423,9 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				}
 				asset.FileName = BuildFileName(id, extension);
 
-				_assetsByTexture[texture] = asset;
+				if (!_assetsByTexture.TryAdd(texture, asset)) {
+					_assetsInOtherSpace.Add(texture, asset);
+				}
 				_blobSources.Add(inlineBytes != null
 					? VpeTextureBlobSource.FromBytes(asset.FileName, inlineBytes)
 					: VpeTextureBlobSource.FromFile(asset.FileName, fileAssetPath, fileIsPng));

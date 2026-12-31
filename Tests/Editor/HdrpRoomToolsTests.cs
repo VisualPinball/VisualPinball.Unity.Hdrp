@@ -14,11 +14,13 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.Rendering.HighDefinition;
 using VisualPinball.Unity;
+using VisualPinball.Unity.Editor;
 using VisualPinball.Engine.Unity.Hdrp.Editor;
 
 namespace VisualPinball.Engine.Unity.Hdrp.Tests
@@ -29,6 +31,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		private RoomComponent _room;
 		private LightmapData[] _lightmaps;
 		private Texture2D _lightmap;
+		private readonly List<Material> _materials = new();
 
 		[SetUp]
 		public void SetUp()
@@ -45,6 +48,8 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 			LightmapSettings.lightmaps = _lightmaps;
 			Object.DestroyImmediate(_lightmap);
 			Object.DestroyImmediate(_root);
+			_materials.ForEach(Object.DestroyImmediate);
+			_materials.Clear();
 		}
 
 		private bool Finds(string part) => HdrpRoomTools.Validate(_room).Any(f => f.Message.Contains(part));
@@ -83,6 +88,47 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 
 			influence.shape = InfluenceShape.Sphere;
 			Assert.That(Finds("spherical influence"), Is.True);
+
+			probe.enabled = false;
+			Assert.That(Finds("spherical influence"), Is.False, "one that's switched off isn't exported");
+		}
+
+		[Test]
+		public void ATextureKeepsTheColourSpaceOfEachUse()
+		{
+			var unlit = Wall("HDRP/Unlit", "_UnlitColorMap");
+			var lit = Wall("HDRP/Lit", "_MaskMap");
+			foreach (var renderers in new[] { new[] { unlit, lit }, new[] { lit, unlit } }) {
+				var payload = Capture(renderers);
+				string SpaceOf(VpeTextureRef texture) => payload.Textures.Single(t => t.Id == texture.TextureId).ColorSpace;
+				Assert.That(SpaceOf(payload.Profiles.Single(p => p.Unlit != null).Unlit.BaseColor.Texture), Is.EqualTo(VpeColorSpaces.SRgb));
+				Assert.That(SpaceOf(payload.Profiles.Single(p => p.Lit != null).Lit.MaskMap), Is.EqualTo(VpeColorSpaces.Linear));
+				Assert.That(payload.Textures.Length, Is.EqualTo(2));
+			}
+		}
+
+		[Test]
+		public void AnUnlitMaterialLeavesOutWhatItsLastShaderHad()
+		{
+			var wall = Wall("HDRP/Lit", "_BaseColorMap");
+			wall.sharedMaterial.shader = Shader.Find("HDRP/Unlit");
+			Assert.That(Capture(wall).Profiles.Single().Unlit.BaseColor.Texture, Is.Null);
+		}
+
+		private static VpeMaterialsPayload Capture(params Renderer[] renderers)
+			=> VpeMaterialTranslator.Capture(renderers[0].transform.root, renderers, t => t.name).Payload;
+
+		private Renderer Wall(string shader, string property)
+		{
+			var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+			wall.transform.SetParent(_root.transform, false);
+			wall.name = shader;
+			var material = new Material(Shader.Find(shader)) { name = shader };
+			material.SetTexture(property, _lightmap);
+			_materials.Add(material);
+			var renderer = wall.GetComponent<Renderer>();
+			renderer.sharedMaterial = material;
+			return renderer;
 		}
 	}
 }

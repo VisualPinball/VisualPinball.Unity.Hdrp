@@ -3,6 +3,7 @@
 	"rootNamespace": "VisualPinball.Engine.Unity.Hdrp.Tests",
 	"references": [
 		"VisualPinball.Unity",
+		"VisualPinball.Unity.Editor",
 		"VisualPinball.Engine.Unity.Hdrp",
 		"VisualPinball.Engine.Unity.Hdrp.Editor",
 		"Unity.RenderPipelines.Core.Runtime",

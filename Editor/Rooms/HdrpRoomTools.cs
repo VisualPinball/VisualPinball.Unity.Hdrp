@@ -279,7 +279,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 					findings.Add(new Finding(Severity.Warning, $"The lightmap '{map.lightmapColor.name}' is {map.lightmapColor.width}x{map.lightmapColor.height}, larger than 2048."));
 				}
 			}
-			var probes = root.GetComponentsInChildren<ReflectionProbe>(false);
+			var probes = Probes(root);
 			Over(findings, "reflection probes", probes.Length, budget.Probes);
 			if (probes.Length > VpeRoomEnvironmentPayload.MaxReflectionProbes) {
 				findings.Add(new Finding(Severity.Error, $"{probes.Length} reflection probes; a player loads at most {VpeRoomEnvironmentPayload.MaxReflectionProbes}."));
@@ -532,7 +532,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				options.Environment.Fog = RoomExportOptions.AuthoredFog(environment);
 			}
 			var index = 0;
-			foreach (var probe in root.GetComponentsInChildren<ReflectionProbe>(false)) {
+			foreach (var probe in Probes(root)) {
 				var texture = BakedTexture(probe);
 				if (!texture) {
 					throw new InvalidOperationException($"The reflection probe '{probe.name}' isn't baked.");
@@ -738,6 +738,10 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			return hdrp ? Mathf.Max(1e-4f, hdrp.rangeCompressionFactor) : 1f;
 		}
 
+		// the room's probes, without those that are switched off
+		private static ReflectionProbe[] Probes(GameObject root) => root.GetComponentsInChildren<ReflectionProbe>(false)
+			.Where(p => p.enabled && (!p.TryGetComponent<HDAdditionalReflectionData>(out var hdrp) || hdrp.enabled && !hdrp.IsTurnedOff())).ToArray();
+
 		// what the export can't carry of an HDRP probe
 		private static string ProbeProblem(ReflectionProbe probe)
 		{
@@ -788,7 +792,7 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 				return null;
 			}
 			var head = spot.transform.TransformPoint(new Vector3(0f, 1.2f, -0.5f));
-			return room.GetComponentsInChildren<ReflectionProbe>(false)
+			return Probes(room.gameObject)
 				.Where(p => BakedTexture(p))
 				.OrderBy(p => (p.transform.position - head).sqrMagnitude)
 				.FirstOrDefault(p => (p.transform.position - head).magnitude < 3f);
