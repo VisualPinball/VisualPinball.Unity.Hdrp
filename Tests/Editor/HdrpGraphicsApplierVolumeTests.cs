@@ -120,6 +120,23 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 		}
 
 		[Test]
+		public void FindGlobalVolume_SkipsTheHeadsetsOwn()
+		{
+			var (scene, _) = CreateGlobalVolume();
+			var (headset, _) = CreateGlobalVolume();
+			headset.priority = float.MaxValue;
+			var field = typeof(HdrpGraphicsApplier).GetField("_vrVolume", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+			var previous = field.GetValue(null);
+			try {
+				Assert.That(HdrpGraphicsApplier.FindGlobalVolume(1 << TestVolumeLayer), Is.SameAs(headset), "any other volume of that priority");
+				field.SetValue(null, headset);
+				Assert.That(HdrpGraphicsApplier.FindGlobalVolume(1 << TestVolumeLayer), Is.SameAs(scene));
+			} finally {
+				field.SetValue(null, previous);
+			}
+		}
+
+		[Test]
 		public void SsrReflectionQualityTiers_ControlTransparentSsrAndRayMaxIterations()
 		{
 			const int authoredCustomSteps = 48;

@@ -1591,7 +1591,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Volume best = null;
 			foreach (var v in volumes) {
 				if (!v.isGlobal || !v.enabled || !v.gameObject.activeInHierarchy || (layerMask & (1 << v.gameObject.layer)) == 0
-					|| HdrpEnvironmentApplier.Owns(v)) {
+					|| HdrpEnvironmentApplier.Owns(v) || v == _vrVolume) {
 					continue;
 				}
 				if (best == null || v.priority > best.priority) {

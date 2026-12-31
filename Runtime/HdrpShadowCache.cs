@@ -239,8 +239,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Sweep();
 			CheckPlacement();
 			// HDRP redraws a light's map on its own when the light moves (updateUponLightMovement), for where the
-			// headset is then
-			if (LightsMoved()) {
+			// headset is then. A spot's map isn't the cascade: that stays where it was drawn.
+			if (DirectionalMoved()) {
 				RebaseXrView();
 			}
 			if (_request) {
@@ -511,7 +511,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// Where each cached light was last frame, while a headset renders.
 		private readonly Dictionary<HDAdditionalLightData, (Vector3 Position, Quaternion Rotation)> _lightPoses = new();
 
-		private bool LightsMoved()
+		private bool DirectionalMoved()
 		{
 			var cam = VpeGraphics.TargetCamera;
 			if (cam == null || !VpeGraphics.IsXrCamera(cam)) {
@@ -526,7 +526,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				var t = light.transform;
 				var pose = (t.position, t.rotation);
 				if (!_lightPoses.TryGetValue(light, out var last) || last != pose) {
-					moved |= _lightPoses.ContainsKey(light);
+					moved |= _lightPoses.ContainsKey(light) && light.TryGetComponent<Light>(out var source) && source.type == LightType.Directional;
 					_lightPoses[light] = pose;
 				}
 			}
