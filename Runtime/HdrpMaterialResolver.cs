@@ -78,7 +78,12 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static bool _loggedMissingNormalRepackShader;
 		private static bool _loggedNormalRepackGpuFallback;
 		private readonly ResolverDiagnostics _diagnostics = new();
+		private readonly bool _adaptsToHeadset;
 
+		/// <param name="adaptsToHeadset">
+		/// Whether materials made while a headset renders are changed to look right in it. Not for materials that are
+		/// saved, as the editor's importer does.
+		/// </param>
 		public HdrpMaterialResolver(
 			Material litOpaqueTemplate,
 			Material litTransparentTemplate,
@@ -90,8 +95,10 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Dictionary<string, Material> materialOverrides = null,
 			Material insertHybridTemplate = null,
 			Material insertCoverTemplate = null,
-			Material unlitTemplate = null)
+			Material unlitTemplate = null,
+			bool adaptsToHeadset = false)
 		{
+			_adaptsToHeadset = adaptsToHeadset;
 			_unlitTemplate = unlitTemplate;
 			_litOpaqueTemplate = litOpaqueTemplate;
 			_litTransparentTemplate = litTransparentTemplate;
@@ -240,6 +247,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			cloneStopwatch.Stop();
 			_diagnostics.MaterialCloneMilliseconds += cloneStopwatch.ElapsedMilliseconds;
 			material.enableInstancing = true;
+			// the metal and rubber graphs smooth highlights with properties of their own
+			SmoothHighlightsForHeadset(material, "_VpeSpecularAAScreenSpaceVariance", "_VpeSpecularAAThreshold");
 			return material;
 		}
 
@@ -380,6 +389,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			SetFloat(material, "_SpecularAAThreshold", hdrp.SpecularAaThreshold);
 			if (hdrp.GeometricSpecularAa) {
 				material.EnableKeyword("_ENABLE_GEOMETRIC_SPECULAR_AA");
+				SmoothHighlightsForHeadset(material, "_SpecularAAScreenSpaceVariance", "_SpecularAAThreshold");
 			} else {
 				material.DisableKeyword("_ENABLE_GEOMETRIC_SPECULAR_AA");
 			}
@@ -1069,6 +1079,26 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					return _litTranslucentThinTemplate ?? _litTranslucentPlanarTemplate ?? _litTranslucentSphereTemplate;
 			}
 		}
+
+		// In a headset, a wire is a few pixels wide and its highlight less than one. MSAA lights a pixel only once, so
+		// with HDRP's default strength the highlight breaks into dashes that crawl as the head moves. Materials whose
+		// highlights are smoothed at all get at least the strength that keeps it a line.
+		private void SmoothHighlightsForHeadset(Material material, string varianceProperty, string thresholdProperty)
+		{
+			if (!_adaptsToHeadset || !VpeGraphics.XrActive || !material.HasProperty(varianceProperty) || !material.HasProperty(thresholdProperty)) {
+				return;
+			}
+			var variance = material.GetFloat(varianceProperty);
+			var threshold = material.GetFloat(thresholdProperty);
+			if (variance <= 0f || threshold <= 0f) {
+				return;
+			}
+			material.SetFloat(varianceProperty, Mathf.Max(variance, HeadsetSpecularAaVariance));
+			material.SetFloat(thresholdProperty, Mathf.Max(threshold, HeadsetSpecularAaThreshold));
+		}
+
+		private const float HeadsetSpecularAaVariance = 0.25f;
+		private const float HeadsetSpecularAaThreshold = 0.42f;
 
 		private static void SetFloat(Material material, string property, float value)
 		{

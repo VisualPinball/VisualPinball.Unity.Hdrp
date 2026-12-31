@@ -104,7 +104,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				materialOverrides,
 				insertHybrid,
 				insertCover,
-				unlit
+				unlit,
+				adaptsToHeadset: true
 			));
 		}
 
