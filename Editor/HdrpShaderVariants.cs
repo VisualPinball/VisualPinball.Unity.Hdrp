@@ -57,6 +57,33 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 			(PassType.MotionVectors, CutoutSurfaces),
 		};
 
+		/// <summary>
+		/// Whether a variant of a shader has the features of a room's lightmapped material. Unlit ones have no lightmaps.
+		/// </summary>
+		/// <param name="shader">The variant's shader</param>
+		/// <param name="isOn">Whether the variant has a keyword</param>
+		public static bool IsRoomMaterial(Shader shader, Func<ShaderKeyword, bool> isOn)
+		{
+			if (shader.name != HdrpRoomMaterials.ShaderName) {
+				return false;
+			}
+			// The features each set doesn't have. A set may have more than the variant: a pass only knows some of them.
+			_roomOthers ??= HdrpRoomMaterials.FeatureSets
+				.Select(set => shader.keywordSpace.keywords
+					.Where(k => !k.isOverridable && !set.Contains(k.name)) // the pipeline's are overridable
+					.Select(k => new ShaderKeyword(shader, k.name))
+					.ToArray())
+				.ToArray();
+			foreach (var others in _roomOthers) {
+				if (!Array.Exists(others, k => isOn(k))) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private static ShaderKeyword[][] _roomOthers;
+
 		private static IEnumerable<ShaderVariantCollection.ShaderVariant> Variants(Shader shader)
 			=> Passes.SelectMany(p => p.surfaces.Select(s => new ShaderVariantCollection.ShaderVariant(shader, p.pass, s)));
 
