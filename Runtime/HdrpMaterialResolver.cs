@@ -52,6 +52,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private readonly Material _decalTemplate;
 		private readonly Material _insertHybridTemplate;
 		private readonly Material _insertCoverTemplate;
+		private readonly Material _unlitTemplate;
 		private readonly Dictionary<string, Material> _materialOverrides;
 		private static readonly int MainTextureProperty = Shader.PropertyToID("_MainTex");
 		private const string NormalRepackShaderResourcePath = "VpePackNormalForHdrp";
@@ -60,6 +61,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// gltFast-imported textures and side-channel textures both pass through here; the cache is
 		// keyed on the source Texture2D so identity alone determines reuse.
 		private readonly Dictionary<Texture2D, Texture> _repackedNormalCache = new();
+		// per import that owns its derived textures (see IVpeDerivedTextureOwner)
+		private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IVpeDerivedTextureOwner, Dictionary<Texture2D, Texture>> _ownedRepacks = new();
 		private static readonly HashSet<string> _loggedMissingBaseColorMap = new();
 		private static readonly HashSet<string> _loggedApronBaseAssignments = new();
 		private static readonly HashSet<string> _loggedApronImportedDump = new();
@@ -75,7 +78,12 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static bool _loggedMissingNormalRepackShader;
 		private static bool _loggedNormalRepackGpuFallback;
 		private readonly ResolverDiagnostics _diagnostics = new();
+		private readonly bool _adaptsToHeadset;
 
+		/// <param name="adaptsToHeadset">
+		/// Whether materials made while a headset renders are changed to look right in it. Not for materials that are
+		/// saved, as the editor's importer does.
+		/// </param>
 		public HdrpMaterialResolver(
 			Material litOpaqueTemplate,
 			Material litTransparentTemplate,
@@ -86,8 +94,12 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Material decalTemplate = null,
 			Dictionary<string, Material> materialOverrides = null,
 			Material insertHybridTemplate = null,
-			Material insertCoverTemplate = null)
+			Material insertCoverTemplate = null,
+			Material unlitTemplate = null,
+			bool adaptsToHeadset = false)
 		{
+			_adaptsToHeadset = adaptsToHeadset;
+			_unlitTemplate = unlitTemplate;
 			_litOpaqueTemplate = litOpaqueTemplate;
 			_litTransparentTemplate = litTransparentTemplate;
 			_litTranslucentThinTemplate = litTranslucentThinTemplate;
@@ -112,6 +124,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				VpeMaterialTypes.Metal => true,
 				VpeMaterialTypes.Rubber => true,
 				VpeMaterialTypes.Dmd => true,
+				VpeMaterialTypes.Unlit => _unlitTemplate,
 				_ => false,
 			};
 		}
@@ -137,8 +150,36 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				VpeMaterialTypes.Metal => BuildShaderGraphMaterial(profile, profile.Metal) ?? BuildLit(profile, textures, importedMaterial),
 				VpeMaterialTypes.Rubber => BuildShaderGraphMaterial(profile, profile.Rubber) ?? BuildLit(profile, textures, importedMaterial),
 				VpeMaterialTypes.Dmd => BuildShaderGraphMaterial(profile, profile.Dmd),
+				VpeMaterialTypes.Unlit => BuildUnlit(profile, textures, importedMaterial),
 				_ => null,
 			};
+		}
+
+		// Unlit surfaces (neon signs, screens, painted backdrops): HDRP/Unlit, whose colour isn't exposed, so it
+		// shows as authored at any exposure, like URP's unlit.
+		private Material BuildUnlit(VpeMaterialProfile profile, IVpeTextureProvider textures, Material imported)
+		{
+			return _unlitTemplate && profile.Unlit != null ? BuildUnlit(_unlitTemplate, profile.Name, profile.Unlit, textures, imported) : null;
+		}
+
+		internal static Material BuildUnlit(Material template, string name, VpeUnlitProfile unlit, IVpeTextureProvider textures, Material imported)
+		{
+			var material = new Material(template) { name = name, enableInstancing = true };
+			var baseColor = unlit.BaseColor ?? new VpeColorAndTexture();
+			SetColor(material, "_UnlitColor", baseColor.Color);
+			SetColor(material, "_Color", baseColor.Color);
+			SetTexture(material, "_UnlitColorMap", baseColor.Texture, textures, imported);
+			var transparent = unlit.SurfaceType == VpeSurfaceTypes.Transparent;
+			var alphaTest = unlit.SurfaceType == VpeSurfaceTypes.AlphaTest;
+			SetFloat(material, "_SurfaceType", transparent ? 1f : 0f);
+			SetFloat(material, "_BlendMode", 0f);
+			SetFloat(material, "_AlphaCutoffEnable", alphaTest ? 1f : 0f);
+			SetFloat(material, "_AlphaCutoff", unlit.AlphaCutoff);
+			SetFloat(material, "_DoubleSidedEnable", unlit.DoubleSided ? 1f : 0f);
+			material.doubleSidedGI = unlit.DoubleSided;
+			// derives keywords, blend, cull, z-write and the render queue from the properties above
+			HDMaterial.ValidateMaterial(material);
+			return material;
 		}
 
 		private Material BuildInsertShaderMaterial(string name, VpeInsertShaderProfile profile,
@@ -199,6 +240,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			cloneStopwatch.Stop();
 			_diagnostics.MaterialCloneMilliseconds += cloneStopwatch.ElapsedMilliseconds;
 			material.enableInstancing = true;
+			// the metal and rubber graphs smooth highlights with properties of their own
+			SmoothHighlightsForHeadset(material, "_VpeSpecularAAScreenSpaceVariance", "_VpeSpecularAAThreshold");
 			return material;
 		}
 
@@ -339,6 +382,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			SetFloat(material, "_SpecularAAThreshold", hdrp.SpecularAaThreshold);
 			if (hdrp.GeometricSpecularAa) {
 				material.EnableKeyword("_ENABLE_GEOMETRIC_SPECULAR_AA");
+				SmoothHighlightsForHeadset(material, "_SpecularAAScreenSpaceVariance", "_SpecularAAThreshold");
 			} else {
 				material.DisableKeyword("_ENABLE_GEOMETRIC_SPECULAR_AA");
 			}
@@ -1029,6 +1073,26 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
+		// In a headset, a wire is a few pixels wide and its highlight less than one. MSAA lights a pixel only once, so
+		// with HDRP's default strength the highlight breaks into dashes that crawl as the head moves. Materials whose
+		// highlights are smoothed at all get at least the strength that keeps it a line.
+		private void SmoothHighlightsForHeadset(Material material, string varianceProperty, string thresholdProperty)
+		{
+			if (!_adaptsToHeadset || !VpeGraphics.XrActive || !material.HasProperty(varianceProperty) || !material.HasProperty(thresholdProperty)) {
+				return;
+			}
+			var variance = material.GetFloat(varianceProperty);
+			var threshold = material.GetFloat(thresholdProperty);
+			if (variance <= 0f || threshold <= 0f) {
+				return;
+			}
+			material.SetFloat(varianceProperty, Mathf.Max(variance, HeadsetSpecularAaVariance));
+			material.SetFloat(thresholdProperty, Mathf.Max(threshold, HeadsetSpecularAaThreshold));
+		}
+
+		private const float HeadsetSpecularAaVariance = 0.25f;
+		private const float HeadsetSpecularAaThreshold = 0.42f;
+
 		private static void SetFloat(Material material, string property, float value)
 		{
 			if (material.HasProperty(property)) {
@@ -1219,6 +1283,21 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Texture repacked;
 			if (!src) {
 				repacked = texture;
+			} else if (textures is IVpeDerivedTextureOwner { AdoptsDerived: true } owner) {
+				// an import that owns what is derived for it (a room): made for it alone, outside the shared cache,
+				// and destroyed with it
+				var own = _ownedRepacks.GetOrCreateValue(owner);
+				if (!own.TryGetValue(src, out var mine) || !mine) {
+					mine = fromImportedMaterial
+						? RepackNormalMapForHdrpCpuFallback(src, runtimeCompress: textureRef.RuntimeCompress)
+						: RepackNormalMapForHdrp(src, textureRef.Packing, textureRef.RuntimeCompress);
+					own[src] = mine;
+					// a normal map that needs no repacking is the source itself, which isn't derived
+					if (mine != src) {
+						owner.Adopt(mine);
+					}
+				}
+				repacked = mine;
 			} else if (_repackedNormalCache.TryGetValue(src, out var cached)) {
 				repacked = cached;
 			} else {
@@ -1238,9 +1317,14 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// graph, and legacy Built-in materials may reuse yet other names.
 		private static Texture GetImportedTexture(Material imported, string vpeProperty)
 		{
+			// an unlit material's colour map is the glTF's base colour too
+			if (vpeProperty == "_UnlitColorMap") {
+				vpeProperty = "_BaseColorMap";
+			}
 			string[] aliases = vpeProperty switch {
 				"_BaseColorMap" => new[] {
 					"_BaseColorMap",
+					"_UnlitColorMap",
 					"_BaseMap",
 					"_MainTex",
 					"baseColorTexture",

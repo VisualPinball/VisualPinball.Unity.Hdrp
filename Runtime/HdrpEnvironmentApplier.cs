@@ -43,7 +43,17 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		/// Whether a volume is the one that scales the sky. It holds nothing but that override and is switched
 		/// off whenever the sky is left as it is, so nobody else's settings belong in it.
 		/// </summary>
-		internal static bool Owns(Volume volume) => _instance != null && volume != null && _instance._volume == volume;
+		internal static bool Owns(Volume volume) => _instance != null && volume != null && _instance._volume == volume
+			|| HdrpRoomEnvironmentApplier.Owns(volume);
+
+		// the multiplier last asked for, applied again when a room gives the sky back
+		private float _multiplier = 1f;
+
+		/// <summary>
+		/// A room took the sky over or gave it back. While it has it, its volume decides the sky alone; after, the
+		/// sky is scaled again from what the scene and the table set.
+		/// </summary>
+		internal static void RoomChanged() => _instance?.SetSkyIntensity(_instance._multiplier);
 
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
 		private static void Register()
@@ -68,11 +78,13 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void SetSkyIntensity(float multiplier)
 		{
+			_multiplier = multiplier;
 			// out of the way first: the sky is read as it is without this volume
 			if (_volume != null) {
 				_volume.enabled = false;
 			}
-			var source = Mathf.Approximately(multiplier, 1f) ? null : ResolveSky();
+			// a room's sky is the room's: its volume is above this one, and the sky read here would be the room's
+			var source = Mathf.Approximately(multiplier, 1f) || HdrpRoomEnvironmentApplier.IsActive ? null : ResolveSky();
 			if (source == null) {
 				return;
 			}
@@ -97,6 +109,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			_volume.enabled = true;
 		}
 
+		private const int SpotShadowResolution = 2048;
+
 		public void ConfigureLight(Light light, in VpeEnvironmentLight spec)
 		{
 			var hdLight = light.GetComponent<HDAdditionalLightData>();
@@ -115,6 +129,15 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				light.range = spec.Range;
 				// a studio light is a wide source: its shadows and highlights are soft
 				light.shapeRadius = 0.15f;
+				if (spec.Shadows) {
+					// the table's main light then, whose shadows show most; the pipeline asset may allow less
+					hdLight.SetShadowResolutionOverride(true);
+					hdLight.SetShadowResolution(SpotShadowResolution);
+				}
+				if (spec.ShadowNearPlane > 0f) {
+					hdLight.shadowNearPlane = spec.ShadowNearPlane;
+				}
+				HdrpGraphicsApplier.KeepShadowsOf(light, spec.Shadows);
 			} else if (spec.AngularDiameter > 0f) {
 				hdLight.angularDiameter = spec.AngularDiameter;
 			}
@@ -140,7 +163,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (_stack == null || !_stack.isValid) {
 				_stack = manager.CreateStack();
 			}
-			var camera = Camera.main;
+			// the camera the player renders with (VR: the rig's), else Camera.main
+			var camera = VpeGraphics.TargetCamera;
 			var data = camera != null ? camera.GetComponent<HDAdditionalCameraData>() : null;
 			var anchor = data != null && data.volumeAnchorOverride != null ? data.volumeAnchorOverride : camera != null ? camera.transform : null;
 			var mask = data != null ? (int)data.volumeLayerMask : ~0;

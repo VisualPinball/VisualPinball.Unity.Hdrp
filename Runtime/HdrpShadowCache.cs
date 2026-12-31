@@ -82,6 +82,12 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static readonly HashSet<HDAdditionalLightData> Unfitting = new();
 
 		private TableComponent _table;
+		// the room that came or was moved since the last scan
+		private Transform _placedRoom;
+		// the room whose lights have the settings' shadows
+		private static Transform _litRoom;
+		// the frame a room with other lights came in: they're looked at after it, when those of the room before are gone
+		private int _roomLightsFrame = -1;
 		private int _framesToTablePoll;
 		private int _scanIndex = -1;
 		private int _framesToScan;
@@ -219,6 +225,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			_sizes.Remove(hd);
 			_placementChecks.Remove(hd);
+			_lightPoses.Remove(hd);
 			if (_lights.Remove(hd, out var original)) {
 				hd.SetShadowUpdateMode(original.Mode);
 				hd.alwaysDrawDynamicShadows = original.AlwaysDynamic;
@@ -228,27 +235,41 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		private void LateUpdate()
 		{
+			if (_roomLightsFrame >= 0 && Time.frameCount > _roomLightsFrame) {
+				_roomLightsFrame = -1;
+				Refresh();
+			}
 			if (_lights.Count == 0) {
 				return;
 			}
 			PollTable();
-			if (_view != (_view = ViewHash())) {
-				_request = true;
-			}
+			var viewChanged = _view != (_view = ViewHash());
 			Sweep();
 			CheckPlacement();
-			if (_request) {
+			// HDRP redraws a light's map on its own when the light moves (updateUponLightMovement), for where the
+			// headset is then. A spot's map isn't the cascade: that stays where it was drawn.
+			if (DirectionalMoved()) {
+				RebaseXrView();
+			}
+			if (_request || viewChanged) {
+				// another view only changes the cascades: a spot's map holds everything the spot reaches
+				var all = _request;
 				_request = false;
+				// whatever asked for it, the cascade is drawn for where the headset is now
+				RebaseXrView();
 				_gone.Clear();
 				foreach (var light in _lights.Keys) {
 					if (light == null) {
 						_gone.Add(light);
-					} else {
+					} else if (all || light.TryGetComponent<Light>(out var source) && source.type == LightType.Directional) {
 						light.RequestShadowMapRendering();
 					}
 				}
 				foreach (var light in _gone) {
 					_lights.Remove(light);
+					_sizes.Remove(light);
+					_placementChecks.Remove(light);
+					_lightPoses.Remove(light);
 				}
 			}
 		}
@@ -301,14 +322,46 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			if (table != _table) {
 				_table = table;
 				_demoted.Clear();
-				_scanIndex = 0;
-				_framesToScan = ScanDelays[0];
+				ScanSoon();
 			}
+		}
+
+		/// <summary>
+		/// A room came or was moved: it stands still like the table, so its renderers are sorted, too. What moved with it
+		/// isn't a mover. A new room's lights get the shadows the graphics settings allow, and are cached like the others.
+		/// </summary>
+		internal static void RoomPlaced(Transform root)
+		{
+			if (root != null && root != _litRoom) {
+				_litRoom = root;
+				HdrpGraphicsApplier.ForgetDestroyedLights();
+				Unfitting.RemoveWhere(l => l == null);
+				foreach (var hd in root.GetComponentsInChildren<HDAdditionalLightData>(true)) {
+					HdrpGraphicsApplier.ApplyLightShadows(hd);
+				}
+				if (Application.isPlaying) {
+					Instance()._roomLightsFrame = Time.frameCount;
+				}
+			}
+			if (_instance != null) {
+				_instance._placedRoom = root;
+				_instance.ScanSoon();
+			}
+		}
+
+		private void ScanSoon()
+		{
+			_scanIndex = 0;
+			_framesToScan = ScanDelays[0];
 		}
 
 		// Sorts the scene's renderers into static and dynamic shadow casters.
 		private void Scan()
 		{
+			if (_placedRoom != null) {
+				_demoted.RemoveWhere(t => t == null || t.IsChildOf(_placedRoom));
+				_placedRoom = null;
+			}
 			var dynamic = new HashSet<Renderer>();
 			var byType = new Dictionary<string, int>();
 			foreach (var behaviour in Object.FindObjectsByType<Behaviour>(FindObjectsInactive.Include)) {
@@ -355,14 +408,15 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Logger.Info("Shadow casters: {Static} static, {Dynamic} dynamic ({Movers:l}).", statics, dynamic.Count + _demoted.Count, string.Join(", ", movers));
 		}
 
-		// The balls, the flippers, what an animation component moves, what an animator drives, and the meshes
-		// that bend in place.
+		// The balls, the flippers, what an animation component moves, what an animator drives, the meshes that bend
+		// in place, and what a camera carries (the player's head in VR).
 		private static bool IsMover(Type type)
 		{
 			if (MoverTypes.TryGetValue(type, out var mover)) {
 				return mover;
 			}
 			mover = typeof(BallComponent).IsAssignableFrom(type)
+				|| typeof(Camera).IsAssignableFrom(type)
 				|| typeof(FlipperComponent).IsAssignableFrom(type)
 				|| typeof(Animator).IsAssignableFrom(type)
 				|| typeof(Animation).IsAssignableFrom(type)
@@ -465,12 +519,20 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
+		// How far a headset has to move or turn from where the cascade was last drawn for a new one: a head is
+		// never still, and redrawing it for every millimetre would make the cache useless in VR.
+		internal const float XrPositionStep = 0.25f;
+		internal const float XrAngleStep = 15f;
+
 		// The cascade follows the camera: where it stands and what it sees.
 		private static Hash128 ViewHash()
 		{
-			var cam = Camera.main;
+			var cam = VpeGraphics.TargetCamera;
 			if (cam == null) {
 				return default;
+			}
+			if (VpeGraphics.IsXrCamera(cam)) {
+				return XrViewHash(cam);
 			}
 			var hash = new Hash128();
 			var t = cam.transform;
@@ -481,6 +543,95 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			hash.Append(cam.fieldOfView); hash.Append(cam.aspect); hash.Append(cam.nearClipPlane); hash.Append(cam.farClipPlane);
 			hash.Append(cam.orthographic ? cam.orthographicSize : 0f);
 			return hash;
+		}
+
+		private static XrViewAnchor _xrAnchor;
+
+		private static Hash128 XrViewHash(Camera cam)
+		{
+			var t = cam.transform;
+			_xrAnchor.Update(cam, t.position, t.rotation, cam.projectionMatrix);
+			return _xrAnchor.Hash;
+		}
+
+		// Where each cached light was last frame, while a headset renders.
+		private readonly Dictionary<HDAdditionalLightData, (Vector3 Position, Quaternion Rotation)> _lightPoses = new();
+
+		private bool DirectionalMoved()
+		{
+			var cam = VpeGraphics.TargetCamera;
+			if (cam == null || !VpeGraphics.IsXrCamera(cam)) {
+				_lightPoses.Clear();
+				return false;
+			}
+			var moved = false;
+			foreach (var light in _lights.Keys) {
+				if (light == null) {
+					continue;
+				}
+				var t = light.transform;
+				var pose = (t.position, t.rotation);
+				if (!_lightPoses.TryGetValue(light, out var last) || last != pose) {
+					moved |= _lightPoses.ContainsKey(light) && light.TryGetComponent<Light>(out var source) && source.type == LightType.Directional;
+					_lightPoses[light] = pose;
+				}
+			}
+			return moved;
+		}
+
+		// A redraw for another reason (a caster or a light moved, the settings changed) draws the cascade where the
+		// headset is now, so the next step is measured from there.
+		private static void RebaseXrView()
+		{
+			var cam = VpeGraphics.TargetCamera;
+			if (cam != null && VpeGraphics.IsXrCamera(cam)) {
+				var t = cam.transform;
+				_xrAnchor.Rebase(cam, t.position, t.rotation, cam.projectionMatrix);
+			}
+		}
+
+		/// <summary>
+		/// The pose a headset's cascade was last drawn for. The view counts as the same until the head moved or
+		/// turned a step away from it (no buckets, so jitter around an edge doesn't redraw), or the camera or its
+		/// projection changed. (The camera's own: the eyes' aren't set on it in a render pipeline, and Unity logs a
+		/// warning for every look at them.)
+		/// </summary>
+		internal struct XrViewAnchor
+		{
+			private Camera _camera;
+			private Vector3 _position;
+			private Quaternion _rotation;
+			private Matrix4x4 _projection;
+			private int _generation;
+			private bool _set;
+
+			public Hash128 Hash { get; private set; }
+
+			/// <returns>Whether the view counts as a new one.</returns>
+			public bool Update(Camera camera, Vector3 position, Quaternion rotation, Matrix4x4 projection)
+			{
+				if (_set && ReferenceEquals(camera, _camera) && projection == _projection
+				    && Vector3.Distance(position, _position) < XrPositionStep
+				    && Quaternion.Angle(rotation, _rotation) < XrAngleStep) {
+					return false;
+				}
+				Rebase(camera, position, rotation, projection);
+				_generation++;
+				var hash = new Hash128();
+				hash.Append(_generation);
+				Hash = hash;
+				return true;
+			}
+
+			/// <summary>Moves the anchor to where the cascade was just drawn, without counting a new view.</summary>
+			public void Rebase(Camera camera, Vector3 position, Quaternion rotation, Matrix4x4 projection)
+			{
+				_set = true;
+				_camera = camera;
+				_position = position;
+				_rotation = rotation;
+				_projection = projection;
+			}
 		}
 
 		private void OnDestroy()

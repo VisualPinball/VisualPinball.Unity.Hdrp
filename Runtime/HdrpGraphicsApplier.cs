@@ -22,6 +22,7 @@ using UnityEngine.Rendering;
 using UnityEngine.Rendering.HighDefinition;
 using VisualPinball.Unity;
 
+[assembly: InternalsVisibleTo("VisualPinball.Engine.Unity.Hdrp.Editor")]
 [assembly: InternalsVisibleTo("VisualPinball.Engine.Unity.Hdrp.Tests")]
 [assembly: InternalsVisibleTo("VisualPinball.Engine.Player.Hdrp.Tests")]
 
@@ -38,6 +39,14 @@ namespace VisualPinball.Engine.Unity.Hdrp
 	{
 		private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 
+		// HDRP lists the lights of every tile of both eyes in one buffer (PerVoxelLightList in HDRenderPipeline.LightLoop):
+		// 128 layers of 64 entries for 32x32 pixels. A little less, as tiles at the edges are only partly covered.
+		internal static long MaxEyePixels(long maxBufferBytes)
+		{
+			const long bytesPerTile = 2 * 128 * 64 * sizeof(uint);
+			return maxBufferBytes > 0 ? maxBufferBytes / bytesPerTile * (32 * 32) / 100 * 97 : long.MaxValue;
+		}
+
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
 		private static void Register()
 		{
@@ -51,6 +60,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			RenderPipelineManager.beginContextRendering -= HoldFsr2OnEmptyOutputs;
 			RenderPipelineManager.beginContextRendering += HoldFsr2OnEmptyOutputs;
 			VpeGraphics.RenderScaleSource = RenderScale;
+			VpeVrGraphics.EyeBytesPerPixel = 230;
+			VpeVrGraphics.MaxEyePixels = MaxEyePixels(SystemInfo.maxGraphicsBufferSize);
 			VpeGraphics.BallReflectionsSupported = true;
 			VpeGraphics.MotionBlurSupported = true;
 			VpeGraphics.DepthOfFieldHandler = SetDepthOfField;
@@ -58,6 +69,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			VpeGraphics.EffectSupport = IsEffectSupported;
 			VpeGraphics.TierEffectSupport = IsEffectSupportedAt;
 			VpeGraphics.EffectiveSettingsSource = DescribeEffective;
+			ReleaseVrRenderPath();
+			DestroyVrVolume();
+			_vr = false;
 			_shadows = VpeShadows.High;
 			_rayTracedShadows = false;
 			_tracing = false;
@@ -66,10 +80,31 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			ShadowLights.Clear();
 			Originals.Clear();
 			ManagedVolumes.Clear();
+			ParkedFocus.Clear();
+			_appliedCamera = null;
+			_appliedExplicitly = false;
 #if ENABLE_NVIDIA && ENABLE_NVIDIA_MODULE
 			ApplyDlssPresets();
 #endif
+#if UNITY_EDITOR
+			UnityEditor.EditorApplication.playModeStateChanged -= OnEditorPlayModeChanged;
+			UnityEditor.EditorApplication.playModeStateChanged += OnEditorPlayModeChanged;
+			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= OnBeforeAssemblyReload;
+			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += OnBeforeAssemblyReload;
+#endif
 		}
+
+#if UNITY_EDITOR
+		private static void OnEditorPlayModeChanged(UnityEditor.PlayModeStateChange state)
+		{
+			if (state == UnityEditor.PlayModeStateChange.ExitingPlayMode) {
+				OnBeforeAssemblyReload();
+			}
+		}
+
+		// The headset's volume is hidden and not saved: it would outlive this class, which knows it.
+		private static void OnBeforeAssemblyReload() => DestroyVrVolume(immediately: true);
+#endif
 
 		// What the camera's volume stack and frame settings come to, which is what HDRP renders with. The
 		// stack is the one HDRP updated for the camera's last frame.
@@ -111,7 +146,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				On(gi.enable.value), On(frame.IsEnabled(FrameSettingsField.SSGI)),
 				shadowLights, shadows.cascadeShadowSplitCount.value, shadows.maxShadowDistance.value, On(frame.IsEnabled(FrameSettingsField.ShadowMaps)),
 				blur.intensity.value, On(frame.IsEnabled(FrameSettingsField.MotionBlur)),
-				RenderScale(), tracedLights)
+				RenderScale(cam), tracedLights)
 				+ DescribeCost(frame, ssr, gi, ao, bloom)
 				+ DescribeDlss(data);
 		}
@@ -190,11 +225,17 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 		}
 
-		// HDRP resets the active DynamicResolutionHandler after each render, so read the main camera's own size
-		private static float RenderScale()
+		private static float RenderScale() => RenderScale(VpeGraphics.TargetCamera);
+
+		// HDRP resets the active DynamicResolutionHandler after each render, so read the camera's own size
+		private static float RenderScale(Camera cam)
 		{
-			var cam = Camera.main;
 			if (cam == null || cam.pixelWidth <= 0) {
+				return 1f;
+			}
+			// a headset's eye textures already have the VR resolution scale in them, and VPE's VR settings turn HDRP's
+			// dynamic resolution and upscalers off for stereo cameras, so nothing renders below the eye textures
+			if (cam.stereoEnabled) {
 				return 1f;
 			}
 			var hd = HDCamera.GetOrCreate(cam);
@@ -208,6 +249,15 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		public void Apply(VpeGraphicsSettings settings)
 		{
+			var cam = VpeGraphics.TargetCamera;
+			// a headset renders its profile, and leaves out what it doesn't render, whatever the host asks for
+			_vr = VpeVrGraphics.AppliesTo(cam);
+			settings = VpeVrGraphics.ForCamera(settings, cam);
+			// a headset rig's plain camera gets HDRP's data now, so its profile's anti-aliasing and render path apply
+			if (_vr && cam != null && !cam.TryGetComponent<HDAdditionalCameraData>(out _)) {
+				// a camera without it sees every volume layer, which it keeps
+				cam.gameObject.AddComponent<HDAdditionalCameraData>().volumeLayerMask = ~0;
+			}
 			_antiAliasing = Mathf.Clamp(settings.AntiAliasing, 0, 3);
 			_upscaler = (VpeUpscaler)settings.Upscaler;
 			var quality = (VpeUpscalerQuality)Mathf.Clamp(settings.UpscalerQuality, 0, 3);
@@ -219,11 +269,20 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				Logger.Info("{Upscaler} doesn't run on the {Gpu:l}, so nothing upscales.", _upscaler, SystemInfo.graphicsDeviceName);
 			}
 			// what the camera ends up with: the pipeline asset and the cabinet projection can rule the upscaler out too
-			var upscaling = ApplyCameraAntialiasing(Camera.main);
-			ApplyBallReflections(Camera.main, settings.BallReflections);
-			ApplyCameraMotionBlur(Camera.main, settings.MotionBlur != (int)VpeMotionBlur.Off);
+			ReleasePreviousCamera(cam);
+			var upscaling = ApplyCameraAntialiasing(cam);
+			ApplyVrRenderPath(cam, settings.AmbientOcclusion);
+			if (_vr) {
+				SetDepthOfField(false);
+			}
+			ApplyBallReflections(cam, settings.BallReflections);
+			if (!_vr) {
+				// in VR, the VR volume takes the blur's intensity away instead
+				ApplyCameraMotionBlur(cam, settings.MotionBlur != (int)VpeMotionBlur.Off);
+			}
 			ApplyVolume(settings);
-			ApplyCameraRayTracing(Camera.main, _tracing);
+			ApplyVrVolume(cam, settings.AmbientOcclusion);
+			ApplyCameraRayTracing(cam, _tracing);
 			HdrpShadowCache.Refresh();
 			Logger.Info("Upscaling {Upscaler} {Quality} (DLSS detected: {Dlss}, FSR 2 detected: {Fsr2})",
 				upscaling, _upscalerQuality, HDDynamicResolutionPlatformCapabilities.DLSSDetected, HDDynamicResolutionPlatformCapabilities.FSR2Detected);
@@ -305,6 +364,42 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static HDAdditionalCameraData _rayTracingCamera;
 		private static bool _screenSpaceShadowsHeld;
 
+		// The camera the settings went to last, and whether the host had set it.
+		private static Camera _appliedCamera;
+		private static bool _appliedExplicitly;
+		// the auto focus a camera had running when it stopped being the target, to run again when it is again
+		private static readonly Dictionary<AutoFocusComponent, bool> ParkedFocus = new();
+
+		// When the host switches the target camera (to a headset and back), the camera that no longer is gives
+		// back what it only had for the settings: its ball reflections and its auto focus, which would otherwise
+		// keep running next to the new camera's. Ray tracing follows the camera on its own, the ball reflections
+		// come back with the settings, and the auto focus as it was when the camera is the target again. Without
+		// a camera the host set, nothing changes.
+		private static void ReleasePreviousCamera(Camera cam)
+		{
+			var previous = _appliedCamera;
+			var explicitly = VpeGraphics.ExplicitTargetCamera != null;
+			var involvesHost = explicitly || _appliedExplicitly;
+			_appliedCamera = cam;
+			_appliedExplicitly = explicitly;
+			// the outgoing camera's first: an auto focus owns its volume while it runs
+			if (involvesHost && previous != null && previous != cam) {
+				ApplyBallReflections(previous, false);
+				var focus = previous.GetComponent<AutoFocusComponent>();
+				if (focus != null) {
+					ParkedFocus.TryAdd(focus, focus.enabled);
+					focus.enabled = false;
+				}
+			}
+			if (cam != null && cam.TryGetComponent<AutoFocusComponent>(out var own) && ParkedFocus.Remove(own, out var wasEnabled)) {
+				own.enabled = wasEnabled;
+			}
+			// destroyed ones have nothing to restore
+			foreach (var parked in ParkedFocus.Keys.Where(f => f == null).ToList()) {
+				ParkedFocus.Remove(parked);
+			}
+		}
+
 		// The component lives on the camera that renders the balls; it's only added once it's wanted.
 		private static void ApplyBallReflections(Camera cam, bool on)
 		{
@@ -326,11 +421,22 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		// profile can bring a depth of field of its own, which the auto focus never touched.
 		private static void SetDepthOfField(bool on)
 		{
-			var cam = Camera.main;
+			var cam = VpeGraphics.TargetCamera;
 			if (cam == null) {
 				return;
 			}
 			var focus = cam.GetComponent<AutoFocusComponent>();
+			if (focus != null) {
+				// set anew: what it had before the camera stopped being the target no longer matters
+				ParkedFocus.Remove(focus);
+			}
+			// a headset has no depth of field: the VR volume turns it off above the tables' own, which keep theirs
+			if (VpeVrGraphics.AppliesTo(cam)) {
+				if (focus != null) {
+					focus.enabled = false;
+				}
+				return;
+			}
 			if (focus == null && on) {
 				focus = cam.gameObject.AddComponent<AutoFocusComponent>();
 				focus.FocusSpeed = 20f; // refocuses as quickly as the tables set it
@@ -448,8 +554,171 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		}
 
 		// What the dynamic resolution scaler returns, for every camera: STP's screen percentage. DLSS and FSR 2
-		// set their own with their optimal settings, and a camera without an upscaler doesn't scale at all.
+		// set their own with their optimal settings, and a camera without either doesn't scale at all.
 		private static float _stpPercentage = 100f;
+
+		// Whether the settings went to a headset's camera.
+		private static bool _vr;
+
+		// What a headset leaves out of the volumes, in a volume of its own above all others, so the tables'
+		// profiles keep what they say: no depth of field, no motion blur, no ambient occlusion when the profile
+		// has none, and the reference exposure, unless the tables' volumes fix an exposure of their own. Exists
+		// while the settings go to a headset.
+		private static Volume _vrVolume;
+
+		private static void ApplyVrVolume(Camera cam, bool ambientOcclusion)
+		{
+			if (!_vr) {
+				DestroyVrVolume();
+				return;
+			}
+			var mask = cam != null && cam.TryGetComponent<HDAdditionalCameraData>(out var hd) ? (int)hd.volumeLayerMask : 1;
+			if (mask == 0) {
+				Logger.Warn("The headset's camera sees no volume layer, so it renders with the default profile's exposure.");
+				DestroyVrVolume();
+				return;
+			}
+			if (_vrVolume == null) {
+				var go = new GameObject("VPE VR Volume") { hideFlags = HideFlags.HideAndDontSave };
+				if (Application.isPlaying) {
+					Object.DontDestroyOnLoad(go);
+				}
+				_vrVolume = go.AddComponent<Volume>();
+				_vrVolume.isGlobal = true;
+				_vrVolume.priority = float.MaxValue;
+				var profile = ScriptableObject.CreateInstance<VolumeProfile>();
+				profile.hideFlags = HideFlags.HideAndDontSave;
+				profile.name = "VPE VR";
+				var dof = profile.Add<DepthOfField>();
+				dof.focusMode.Override(DepthOfFieldMode.Off);
+				var blur = profile.Add<MotionBlur>();
+				blur.intensity.Override(0f);
+				// screen-space effects that render one eye only, whatever a local volume says
+				var ssr = profile.Add<ScreenSpaceReflection>();
+				ssr.enabled.Override(false);
+				ssr.enabledTransparent.Override(false);
+				profile.Add<GlobalIllumination>().enable.Override(false);
+				// held off when the profile has none, whatever a local volume above the tables' says
+				profile.Add<ScreenSpaceAmbientOcclusion>().intensity.Override(0f);
+				var exposure = profile.Add<Exposure>();
+				exposure.mode.Override(ExposureMode.Fixed);
+				exposure.fixedExposure.Override(VpeVrGraphics.ReferenceExposureEv100);
+				// a physical camera's profile adds its compensation, which a fixed exposure subtracts
+				exposure.compensation.Override(0f);
+				_vrVolume.sharedProfile = profile;
+			}
+			// on a layer the camera sees: its lowest
+			var layer = 0;
+			while ((mask & (1 << layer)) == 0) {
+				layer++;
+			}
+			_vrVolume.gameObject.layer = layer;
+			if (_vrVolume.sharedProfile.TryGet<ScreenSpaceAmbientOcclusion>(out var heldOff)) {
+				heldOff.active = !ambientOcclusion;
+			}
+			// An automatic exposure pumps with the head, a physical one would take the headset camera's
+			// properties. Only a fixed one the tables' volumes set stays: when every volume the camera may see,
+			// global or local, that sets an exposure mode sets it fixed.
+			var overriding = 0;
+			var fixedOnes = 0;
+			foreach (var v in Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude)) {
+				if (v == _vrVolume || !v.enabled || v.weight <= 0f || (mask & (1 << v.gameObject.layer)) == 0
+					|| v.sharedProfile == null && !v.HasInstantiatedProfile()) {
+					continue;
+				}
+				// read only: no clone of a profile only looked at
+				var seen = v.HasInstantiatedProfile() ? v.profile : v.sharedProfile;
+				if (seen.TryGet<Exposure>(out var e) && e.active && e.mode.overrideState) {
+					// a local volume may not reach the headset: only a global one's fixed exposure is sure to apply,
+					// while any other mode keeps the reference
+					var isFixed = e.mode.value == ExposureMode.Fixed;
+					if (v.isGlobal || !isFixed) {
+						overriding++;
+					}
+					if (v.isGlobal && isFixed) {
+						fixedOnes++;
+					}
+				}
+			}
+			var authoredFixed = overriding > 0 && fixedOnes == overriding;
+			if (_vrVolume.sharedProfile.TryGet<Exposure>(out var fixedExposure)) {
+				fixedExposure.active = !authoredFixed;
+			}
+		}
+
+		private static void DestroyVrVolume(bool immediately = false)
+		{
+			if (ReferenceEquals(_vrVolume, null)) {
+				return;
+			}
+			if (_vrVolume != null) {
+				var profile = _vrVolume.sharedProfile;
+				var go = _vrVolume.gameObject;
+				// the profile doesn't take its components along
+				var components = profile != null ? profile.components.ToArray() : System.Array.Empty<VolumeComponent>();
+				if (Application.isPlaying && !immediately) {
+					Object.Destroy(go);
+					Object.Destroy(profile);
+					foreach (var component in components) {
+						Object.Destroy(component);
+					}
+				} else {
+					Object.DestroyImmediate(go);
+					Object.DestroyImmediate(profile);
+					foreach (var component in components) {
+						Object.DestroyImmediate(component);
+					}
+				}
+			}
+			_vrVolume = null;
+		}
+
+		// The camera whose render path a VR profile holds: forward with MSAA, or deferred with TAA. HDRP leaves out
+		// MSAA where the asset traces rays, renders water or only renders deferred, which the XR asset doesn't. With MSAA,
+		// only the ambient occlusion uses the last frame: without it, the motion vectors would be drawn for both eyes, at
+		// every sample, and read by nothing.
+		private static HDAdditionalCameraData _vrPathCamera;
+
+		private static void ApplyVrRenderPath(Camera cam, bool ambientOcclusion)
+		{
+			HDAdditionalCameraData hd = null;
+			if (VpeVrGraphics.Active && cam != null) {
+				cam.TryGetComponent(out hd);
+			}
+			if (!ReferenceEquals(_vrPathCamera, hd)) {
+				ReleaseVrRenderPath();
+				if (hd == null) {
+					return;
+				}
+				CameraFrameSettings.Enable(hd, FrameSettingsField.LitShaderMode);
+				CameraFrameSettings.Enable(hd, FrameSettingsField.MotionVectors);
+				CameraFrameSettings.HoldMsaa(hd, MSAAMode.None);
+				_vrPathCamera = hd;
+			}
+			if (hd == null) {
+				return;
+			}
+			var samples = VpeVrGraphics.MsaaSamples;
+			// the lit shader mode's switch is on for deferred
+			CameraFrameSettings.Set(hd, FrameSettingsField.LitShaderMode, samples <= 1);
+			CameraFrameSettings.Set(hd, FrameSettingsField.MotionVectors, samples <= 1 || ambientOcclusion);
+			CameraFrameSettings.SetMsaa(hd, samples switch {
+				>= 8 => MSAAMode.MSAA8X,
+				>= 4 => MSAAMode.MSAA4X,
+				2 => MSAAMode.MSAA2X,
+				_ => MSAAMode.None,
+			});
+		}
+
+		private static void ReleaseVrRenderPath()
+		{
+			if (!ReferenceEquals(_vrPathCamera, null)) {
+				CameraFrameSettings.ReleaseMsaa(_vrPathCamera);
+				CameraFrameSettings.Release(_vrPathCamera, FrameSettingsField.MotionVectors);
+				CameraFrameSettings.Release(_vrPathCamera, FrameSettingsField.LitShaderMode);
+			}
+			_vrPathCamera = null;
+		}
 
 		// The share of the output STP renders per mode, as URP's STP and the other upscalers have it.
 		private static float StpScale(VpeUpscalerQuality quality) => quality switch {
@@ -732,7 +1001,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			// ray-traced effects only where the active pipeline asset can trace
 			var rayTracing = IsRayTracingAvailable();
 			var rayTracedShadows = s.RayTracedShadows && shadowsSetting != VpeShadows.Off && IsEffectSupported(VpeEffect.RayTracedShadows);
-			var cam = Camera.main;
+			var cam = VpeGraphics.TargetCamera;
 			var camMask = VolumeLayerMaskOf(cam);
 			var globalVolumes = FindGlobalVolumes(cam);
 			var localVolumes = FindLocalVolumes(cam);
@@ -785,7 +1054,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			}
 
 			// HDRP's default profile blurs at half the frame time, so off needs a component that says so too
-			if (!globalVolumes.Exists(v => ProfileOf(v).Has<MotionBlur>())) {
+			if (!_vr && !globalVolumes.Exists(v => ProfileOf(v).Has<MotionBlur>())) {
 				primaryProfile.Add<MotionBlur>();
 			}
 			// The same goes for the other effects: where no volume has one, the default profile's applies, and
@@ -816,7 +1085,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 						FittedShadows.Add(shadows);
 					}
 				}
-				if (profile.TryGet<MotionBlur>(out var motionBlur)) {
+				// in VR, the VR volume turns the blur off above the tables' volumes, which keep what they had
+				if (!_vr && profile.TryGet<MotionBlur>(out var motionBlur)) {
 					motionBlur.active = true;
 					motionBlur.intensity.Override(MotionBlurIntensity(s.MotionBlur));
 				}
@@ -956,6 +1226,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			return true;
 		}
 
+
 		// HDRP's ray tracing light cluster is a fixed 64x32x64 grid around the camera, as wide as the LightCluster
 		// range and clipped to the lights' bounds. The room's work lights reach 10 m, so at the default range the
 		// whole playfield fell into a few 30 cm cells, many with more lamps than a cell holds (HDRP leaves the rest
@@ -985,7 +1256,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 
 		private static void FitToPlayfield(ScriptableRenderContext context, List<Camera> cameras)
 		{
-			var cam = Camera.main;
+			var cam = VpeGraphics.TargetCamera;
 			if (cam == null || _clusterPlayfield == null) {
 				return;
 			}
@@ -1019,7 +1290,34 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					(i & 4) == 0 ? 0f : playfield.GlassHeight));
 				distance = Mathf.Max(distance, Vector3.Distance(corner, cameraPosition));
 			}
+			distance = Mathf.Max(distance, LampShadowDistance(cameraPosition));
 			return Mathf.Clamp(distance + ShadowDistanceMargin, 1f, 50f);
+		}
+
+		// HDRP fades a spot's shadows out over the last tenth of the maximum shadow distance, by how far the
+		// camera is from the spot and not from what it lights: a spot behind the backbox would lose them.
+		private const float ShadowFadeStart = 0.9f;
+		private static readonly List<Light> ShadowLamps = new List<Light>();
+
+		/// <summary>Whether the shadow distance reaches this spot, so its shadows stay wherever the camera is.</summary>
+		internal static void KeepShadowsOf(Light spot, bool keep)
+		{
+			ShadowLamps.RemoveAll(lamp => lamp == null || lamp == spot);
+			if (keep) {
+				ShadowLamps.Add(spot);
+			}
+		}
+
+		/// <summary>How far shadows must reach for the lamps that are on to keep theirs, 0 without any.</summary>
+		internal static float LampShadowDistance(Vector3 cameraPosition)
+		{
+			var distance = 0f;
+			foreach (var lamp in ShadowLamps) {
+				if (lamp != null && lamp.isActiveAndEnabled && lamp.type == LightType.Spot) {
+					distance = Mathf.Max(distance, Vector3.Distance(lamp.transform.position, cameraPosition) / ShadowFadeStart);
+				}
+			}
+			return distance;
 		}
 
 		// The lights around the table (the room's and the studio setups') are the only ones that cast shadows:
@@ -1032,7 +1330,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private static bool _tracing;
 		private static readonly Dictionary<Light, (LightShadows Shadows, bool UseOverride, int Override, int Level)> ShadowLights = new();
 
-		private static void ApplyLightShadows()
+		internal static void ForgetDestroyedLights()
 		{
 			List<Light> gone = null;
 			foreach (var light in ShadowLights.Keys) {
@@ -1045,6 +1343,11 @@ namespace VisualPinball.Engine.Unity.Hdrp
 					ShadowLights.Remove(light);
 				}
 			}
+		}
+
+		private static void ApplyLightShadows()
+		{
+			ForgetDestroyedLights();
 			foreach (var light in Object.FindObjectsByType<HDAdditionalLightData>(FindObjectsInactive.Include)) {
 				ApplyLightShadows(light);
 			}
@@ -1241,7 +1544,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			var result = new List<Volume>();
 			foreach (var v in Object.FindObjectsByType<Volume>(FindObjectsInactive.Exclude)) {
 				if (v.isGlobal && v.enabled && v.gameObject.activeInHierarchy && v.weight > 0f && (mask & (1 << v.gameObject.layer)) != 0
-					&& !HdrpEnvironmentApplier.Owns(v)
+					&& !HdrpEnvironmentApplier.Owns(v) && v != _vrVolume
 					&& (v.sharedProfile != null || v.HasInstantiatedProfile())) {
 					result.Add(v);
 				}
@@ -1352,7 +1655,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			Volume best = null;
 			foreach (var v in volumes) {
 				if (!v.isGlobal || !v.enabled || !v.gameObject.activeInHierarchy || (layerMask & (1 << v.gameObject.layer)) == 0
-					|| HdrpEnvironmentApplier.Owns(v)) {
+					|| HdrpEnvironmentApplier.Owns(v) || v == _vrVolume) {
 					continue;
 				}
 				if (best == null || v.priority > best.priority) {

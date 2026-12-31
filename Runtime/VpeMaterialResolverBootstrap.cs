@@ -39,9 +39,18 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		private const string DecalTemplatePath = "Materials/VpeDecalTemplate";
 		private const string InsertHybridTemplatePath = "Materials/VpeInsertHybridTemplate";
 		private const string InsertCoverTemplatePath = "Materials/VpeInsertCoverTemplate";
+		internal const string UnlitTemplatePath = "Materials/VpeUnlitTemplate";
 		private const string MetalScratchedOverridePath = "Materials/VpeMeasured/MetalScratched";
 		private const string RubberDirtWhiteOverridePath = "Materials/VpeMeasured/RubberDirt White";
 		private const string DotMatrixDisplayOverridePath = "Materials/VpeMeasured/Dot Matrix Display (SRP)";
+
+		/// <summary>Registers the resolver unless one is: for runtime imports in the editor outside play mode.</summary>
+		public static void EnsureRegistered()
+		{
+			if (VpeMaterialResolver.Active == null) {
+				Register();
+			}
+		}
 
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
 		private static void Register()
@@ -57,6 +66,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			var decalTemplate = UnityEngine.Resources.Load<Material>(DecalTemplatePath);
 			var insertHybrid = UnityEngine.Resources.Load<Material>(InsertHybridTemplatePath);
 			var insertCover = UnityEngine.Resources.Load<Material>(InsertCoverTemplatePath);
+			var unlit = UnityEngine.Resources.Load<Material>(UnlitTemplatePath);
 			var materialOverrides = new Dictionary<string, Material>(System.StringComparer.Ordinal);
 			RegisterMaterialOverride(materialOverrides, "MetalScratched", MetalScratchedOverridePath);
 			RegisterMaterialOverride(materialOverrides, "RubberDirt White", RubberDirtWhiteOverridePath);
@@ -75,6 +85,7 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			WarnIfMissing(decalTemplate, DecalTemplatePath, "vpe.decal profiles will fall back to glTF-imported materials.");
 			WarnIfMissing(insertHybrid, InsertHybridTemplatePath, "Insert bodies will use their glTF materials.");
 			WarnIfMissing(insertCover, InsertCoverTemplatePath, "Insert covers will use their glTF materials.");
+			WarnIfMissing(unlit, UnlitTemplatePath, "vpe.unlit profiles will fall back to glTF-imported materials.");
 			if (Logger.IsDebugEnabled) {
 				Logger.Debug(
 					"Material templates loaded: opaque={Opaque}, transparent={Transparent}, translucent-thin={Thin}, translucent-planar={Planar}, " +
@@ -92,7 +103,9 @@ namespace VisualPinball.Engine.Unity.Hdrp
 				decalTemplate,
 				materialOverrides,
 				insertHybrid,
-				insertCover
+				insertCover,
+				unlit,
+				adaptsToHeadset: true
 			));
 		}
 

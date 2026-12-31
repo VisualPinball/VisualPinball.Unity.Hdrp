@@ -30,6 +30,8 @@ namespace VisualPinball.Engine.Unity.Hdrp
 		{
 			public bool CustomRenderingSettings;
 			public readonly Dictionary<FrameSettingsField, (bool overridden, bool enabled, int users)> Fields = new();
+			// the camera's own MSAA mode, while one holds it
+			public MSAAMode Msaa;
 		}
 
 		private static readonly Dictionary<HDAdditionalCameraData, Saved> Cameras = new();
@@ -64,6 +66,40 @@ namespace VisualPinball.Engine.Unity.Hdrp
 			camera.customRenderingSettings = true;
 			camera.renderingPathCustomFrameSettingsOverrideMask.mask[(uint)field] = true;
 			camera.renderingPathCustomFrameSettings.SetEnabled(field, enabled);
+		}
+
+		/// <summary>
+		/// Holds the camera's MSAA mode (which isn't a switch but a value) at a mode, until <see cref="ReleaseMsaa"/>.
+		/// Counted like <see cref="Enable"/>; the last one holding it sets the mode.
+		/// </summary>
+		public static void HoldMsaa(HDAdditionalCameraData camera, MSAAMode mode)
+		{
+			var first = !Cameras.TryGetValue(camera, out var saved) || !saved.Fields.ContainsKey(FrameSettingsField.MSAAMode);
+			var original = camera.renderingPathCustomFrameSettings.msaaMode;
+			Enable(camera, FrameSettingsField.MSAAMode);
+			if (first) {
+				Cameras[camera].Msaa = original;
+			}
+			camera.renderingPathCustomFrameSettings.msaaMode = mode;
+		}
+
+		/// <summary>Sets the MSAA mode of a camera the caller holds it of through <see cref="HoldMsaa"/>.</summary>
+		public static void SetMsaa(HDAdditionalCameraData camera, MSAAMode mode)
+		{
+			if (camera == null || !Cameras.TryGetValue(camera, out var saved) || !saved.Fields.ContainsKey(FrameSettingsField.MSAAMode)) {
+				return;
+			}
+			camera.renderingPathCustomFrameSettings.msaaMode = mode;
+		}
+
+		/// <summary>Gives up one <see cref="HoldMsaa"/>; the last one gives the camera its own mode back.</summary>
+		public static void ReleaseMsaa(HDAdditionalCameraData camera)
+		{
+			if (camera != null && Cameras.TryGetValue(camera, out var saved)
+			    && saved.Fields.TryGetValue(FrameSettingsField.MSAAMode, out var state) && state.users == 1) {
+				camera.renderingPathCustomFrameSettings.msaaMode = saved.Msaa;
+			}
+			Release(camera, FrameSettingsField.MSAAMode);
 		}
 
 		/// <summary>Gives up one <see cref="Enable"/> of the field. A destroyed camera has nothing to restore.</summary>

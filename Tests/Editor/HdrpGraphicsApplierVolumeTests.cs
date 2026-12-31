@@ -15,6 +15,7 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System.Collections.Generic;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -40,6 +41,101 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 			Assert.That(ssr.minSmoothness, Is.GreaterThanOrEqualTo(0.35f));
 			Assert.That(ssr.smoothnessFadeStart, Is.GreaterThanOrEqualTo(0.55f));
 			Assert.That(ssr.smoothnessFadeStart, Is.GreaterThan(ssr.minSmoothness));
+		}
+	}
+
+	public sealed class HdrpHeadsetVolumeTests
+	{
+		[Test]
+		public void ItGoesWithThePlaySession()
+		{
+			const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+			var type = typeof(HdrpGraphicsApplier);
+			var vr = type.GetField("_vr", flags);
+			var before = vr.GetValue(null);
+			var left = new HashSet<Volume>(Resources.FindObjectsOfTypeAll<Volume>());
+			var camera = new GameObject("Camera").AddComponent<Camera>();
+			try {
+				vr.SetValue(null, true);
+				type.GetMethod("ApplyVrVolume", flags).Invoke(null, new object[] { camera, false });
+				var volume = (Volume)type.GetField("_vrVolume", flags).GetValue(null);
+				Assert.That(volume != null && !left.Contains(volume), Is.True);
+				var profile = volume.sharedProfile;
+				var components = profile.components.ToArray();
+				type.GetMethod("OnBeforeAssemblyReload", flags).Invoke(null, null);
+				Assert.That(volume == null && profile == null && components.Length > 0, Is.True);
+				Assert.That(System.Array.TrueForAll(components, c => c == null), Is.True);
+			} finally {
+				vr.SetValue(null, before);
+				type.GetMethod("DestroyVrVolume", flags).Invoke(null, new object[] { true });
+				Object.DestroyImmediate(camera.gameObject);
+			}
+		}
+	}
+
+	public sealed class HdrpLampShadowTests
+	{
+		[Test]
+		public void ANewRoomsLightsGetTheSettingsShadows()
+		{
+			const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+			var room = new GameObject("Room");
+			var lamp = new GameObject("Lamp").AddComponent<Light>();
+			lamp.transform.SetParent(room.transform, false);
+			lamp.type = LightType.Spot;
+			lamp.shadows = LightShadows.Soft;
+			var hd = lamp.gameObject.AddComponent<HDAdditionalLightData>();
+			hd.SetShadowResolutionOverride(true);
+			hd.SetShadowResolution(1024);
+			var setting = typeof(HdrpGraphicsApplier).GetField("_shadows", flags);
+			var kept = (System.Collections.IDictionary)typeof(HdrpGraphicsApplier).GetField("ShadowLights", flags).GetValue(null);
+			var before = setting.GetValue(null);
+			try {
+				setting.SetValue(null, VpeShadows.Low);
+				HdrpShadowCache.RoomPlaced(room.transform);
+				Assert.That(hd.shadowResolution.@override, Is.EqualTo(256));
+				Assert.That(lamp.shadows, Is.EqualTo(LightShadows.Soft));
+
+				setting.SetValue(null, VpeShadows.High);
+				HdrpGraphicsApplier.ApplyLightShadows(hd);
+				Assert.That(hd.shadowResolution.@override, Is.EqualTo(1024), "as the room has it");
+			} finally {
+				setting.SetValue(null, before);
+				kept.Remove(lamp);
+				Object.DestroyImmediate(room);
+			}
+		}
+
+		[Test]
+		public void TheShadowDistanceReachesALampBehindTheTable()
+		{
+			var lamp = new GameObject("Lamp").AddComponent<Light>();
+			// what the last session in the editor chose may leave out shadows
+			var setting = typeof(HdrpGraphicsApplier).GetField("_shadows", BindingFlags.Static | BindingFlags.NonPublic);
+			var before = setting.GetValue(null);
+			try {
+				setting.SetValue(null, VpeShadows.High);
+				lamp.transform.position = new Vector3(0f, 0f, 3.6f);
+				var spec = new VpeEnvironmentLight { Intensity = 1000f, Color = Color.white, SpotAngle = 60f, InnerSpotPercent = 50f, Range = 6f, Shadows = true, ShadowNearPlane = 1.2f };
+				var applier = new HdrpEnvironmentApplier();
+				applier.ConfigureLight(lamp, spec);
+				Assert.That(lamp.GetComponent<HDAdditionalLightData>().shadowNearPlane, Is.EqualTo(1.2f).Within(1e-4f));
+				Assert.That(lamp.shadows, Is.Not.EqualTo(LightShadows.None));
+				// HDRP fades them over the last tenth
+				Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero) * 0.9f, Is.GreaterThanOrEqualTo(3.599f));
+
+				lamp.enabled = false;
+				Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero, "one that's off needs none");
+				lamp.enabled = true;
+
+				spec.Shadows = false;
+				applier.ConfigureLight(lamp, spec);
+				Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero, "nor one without shadows");
+			} finally {
+				setting.SetValue(null, before);
+				Object.DestroyImmediate(lamp.gameObject);
+			}
+			Assert.That(HdrpGraphicsApplier.LampShadowDistance(Vector3.zero), Is.Zero);
 		}
 	}
 
@@ -116,6 +212,23 @@ namespace VisualPinball.Engine.Unity.Hdrp.Tests
 			if (_initializedVolumeManager && VolumeManager.instance.isInitialized) {
 				VolumeManager.instance.Deinitialize();
 				_initializedVolumeManager = false;
+			}
+		}
+
+		[Test]
+		public void FindGlobalVolume_SkipsTheHeadsetsOwn()
+		{
+			var (scene, _) = CreateGlobalVolume();
+			var (headset, _) = CreateGlobalVolume();
+			headset.priority = float.MaxValue;
+			var field = typeof(HdrpGraphicsApplier).GetField("_vrVolume", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+			var previous = field.GetValue(null);
+			try {
+				Assert.That(HdrpGraphicsApplier.FindGlobalVolume(1 << TestVolumeLayer), Is.SameAs(headset), "any other volume of that priority");
+				field.SetValue(null, headset);
+				Assert.That(HdrpGraphicsApplier.FindGlobalVolume(1 << TestVolumeLayer), Is.SameAs(scene));
+			} finally {
+				field.SetValue(null, previous);
 			}
 		}
 

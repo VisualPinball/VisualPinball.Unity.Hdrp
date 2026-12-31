@@ -30,5 +30,6 @@ namespace VisualPinball.Engine.Unity.Hdrp.Editor
 
 		public RenderPipelineType Type => RenderPipelineType.Hdrp;
 		public IPrefabProvider PrefabProvider { get; } = new PrefabProvider();
+		public RoomExportOptions PrepareRoomExport(RoomComponent room) => HdrpRoomTools.CheckedExportOptions(room);
 	}
 }
